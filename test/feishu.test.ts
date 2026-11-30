@@ -7,18 +7,13 @@ import { SqliteStore } from "../src/storage.ts";
 import { TaskManager } from "../src/tasks/index.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { feishuInbox } from "../src/channels/feishu.ts";
-import type { Business } from "../src/tools/business.ts";
+import type { Business } from "../src/resources/business.ts";
 
 const business: Business = {
   name: "Test",
   role: "forum support",
   knowledgeDir: "forum",
-  tool: {
-    name: "guide",
-    description: "guide",
-    parameters: {},
-    execute: () => ({}),
-  },
+  search: () => [],
 };
 function event(id: string, text: string) {
   return {

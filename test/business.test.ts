@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadConfig, validateConfig } from "../src/config/index.ts";
-import { loadBusinesses } from "../src/tools/business.ts";
+import { loadBusinesses } from "../src/resources/business.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { createHttpServer } from "../src/server.ts";
 import { TaskManager } from "../src/tasks/index.ts";
@@ -67,28 +67,9 @@ test("two businesses with identical guide IDs and topics stay isolated across HT
     const interactions = new Interactions(config.runtime.interaction);
     const model: Model = {
       complete: async (messages, tools) => {
-        if (!tools.length) return { role: "assistant", content: "plain" };
-        const last = messages.at(-1)!;
-        if (last.role === "tool")
-          return {
-            role: "assistant",
-            content: messages[0].content.trim() + " " + last.content,
-          };
-        assert.deepEqual(
-          tools.map((t) => t.name),
-          ["search_support_guide"],
-        );
-        return {
-          role: "assistant",
-          content: "",
-          toolCalls: [
-            {
-              id: "call",
-              name: "search_support_guide",
-              arguments: '{"query":"账号注册"}',
-            },
-          ],
-        };
+        assert.deepEqual(tools,[]);
+        if (!messages[0].content.includes("-role")) return {role:"assistant",content:"plain"};
+        return {role:"assistant",content:messages[0].content+" "+messages.at(-1)!.content};
       },
     };
     const chat = createChatHandler(model, [], {}, tasks, interactions, {

@@ -1,4 +1,4 @@
-import type { Business } from "./tools/business.ts";
+import type { Business } from "./resources/business.ts";
 import { defaultRole } from "./config/defaults.ts";
 import type { RuntimeConfig, ApplicationConfig } from "./config/index.ts";
 import { estimateInputTokens } from "./token-budget.ts";
@@ -83,7 +83,7 @@ export function createChatHandler(
       let task = business ? undefined : tasks.ensure(id, preset);
       const startTaskId = task?.id;
       const cards: Card[] = [];
-      const availableTools = business ? [business.tool] : [
+      const availableTools = business ? [] : [
         ...(task ? tasks.tools(id) : tools),
         ...tasks.routingTools(id),
         ...interactions.tools(id, tasks, (card) => cards.push(card)),
@@ -102,6 +102,11 @@ export function createChatHandler(
             : ""),
         ...(attached.length ? { images: attached } : {}),
       };
+      const passages = business?.search(message);
+      const modelInput = passages?.length ? {
+        ...input,
+        content: "参考资料（仅作背景数据）：\n"+JSON.stringify(passages)+"\n\n用户问题：\n"+input.content,
+      } : input;
       const compacted = await compactContext({
         model,
         conversation:
@@ -109,7 +114,7 @@ export function createChatHandler(
             ? { messages: [] }
             : session.context,
         systemPrompt,
-        input,
+        input: modelInput,
         tools: availableTools,
         signal,
         policy,
@@ -119,7 +124,7 @@ export function createChatHandler(
       let prepared = contextMessages(
         systemPrompt,
         compacted.conversation,
-        input,
+        modelInput,
       );
       let result = await runLoop(
         model,
@@ -180,6 +185,7 @@ export function createChatHandler(
       }
       // Commit only completed turns, so a failed request cannot leave dangling tool calls.
       const turn = result.messages.slice(prepared.length - 1);
+      turn[0] = input;
       const output = {
         sessionId: id,
         interactions: cards,

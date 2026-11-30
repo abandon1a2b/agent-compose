@@ -1,5 +1,5 @@
 import { startFeishu } from "../src/channels/feishu.ts";
-import { loadBusinesses } from "../src/tools/business.ts";
+import { loadBusinesses } from "../src/resources/business.ts";
 import { dirname } from "node:path";
 import { mkdirSync, readFileSync } from "node:fs";
 import { loadConfig } from "../src/config/index.ts";

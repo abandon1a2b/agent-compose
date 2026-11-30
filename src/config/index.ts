@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+import type { Documents } from "../resources/markdown.ts";
 import { parse } from "yaml";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -20,7 +22,8 @@ export type RuntimeConfig = {
 export type BusinessConfig = {
   name: string;
   role: string;
-  knowledgeDir: string;
+  knowledgeDir?: string;
+  documents?: Documents;
   suggestions?: { label: string; prompt: string }[];
 };
 export type ApplicationConfig = {
@@ -162,13 +165,25 @@ export function validateConfig(
     const dirs = new Set<string>();
     for (const [id, business] of Object.entries(app.businesses)) {
       if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw new Error("业务 ID 格式错误");
-      keys(business, ["name", "role", "knowledgeDir", "suggestions"], "business");
+      keys(business, ["name", "role", "knowledgeDir", "documents", "suggestions"], "business");
       const b = business as BusinessConfig;
       text(b.name, "business.name");
       text(b.role, "business.role");
+      if (!b.documents && !b.knowledgeDir) throw new Error("业务需要配置 documents 或 knowledgeDir");
+      if (b.documents !== undefined) {
+        const d=b.documents;
+        keys(d, ["root","files","aliases"], "documents");
+        if (typeof d.root !== "string" || !isAbsolute(d.root) || !Array.isArray(d.files) || !d.files.length ||
+            !d.files.every(f => typeof f === "string" && !isAbsolute(f) && !f.split(/[\\/]/).includes("..") && /\.md$/i.test(f)))
+          throw new Error("documents 需要绝对根目录和 Markdown 相对文件名列表");
+        if (d.aliases !== undefined && (!mapping(d.aliases) || !Object.values(d.aliases).every(v=>Array.isArray(v) && v.every(a=>typeof a==="string"))))
+          throw new Error("章节别名必须是文本列表");
+      }
+      if (b.knowledgeDir !== undefined) {
       if (typeof b.knowledgeDir !== "string" || !/^[a-zA-Z0-9_-]+$/.test(b.knowledgeDir) || dirs.has(b.knowledgeDir.toLowerCase()))
         throw new Error("业务知识目录必须独立且为有效目录名");
       dirs.add(b.knowledgeDir.toLowerCase());
+      }
       validateSuggestions(b.suggestions);
     }
   }

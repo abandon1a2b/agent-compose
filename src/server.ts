@@ -1,4 +1,4 @@
-import type { Business } from "./tools/business.ts";
+import type { Business } from "./resources/business.ts";
 import { FormValidationError } from "./form-interaction.ts";
 import { uploadImage, getImage } from "./images.ts";
 import type { Interactions } from "./interactions.ts";
@@ -152,7 +152,7 @@ export function createHttpServer(
       return json(
         response,
         200,
-        (business ? [business.tool] : sessionId && tasks?.forSession(sessionId) ? tasks.tools(sessionId) : tools).map(({ name, description, parameters }) => ({
+        (business ? [] : sessionId && tasks?.forSession(sessionId) ? tasks.tools(sessionId) : tools).map(({ name, description, parameters }) => ({
           name,
           description,
           parameters,

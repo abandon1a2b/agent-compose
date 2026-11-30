@@ -116,7 +116,19 @@ businesses:
     knowledgeDir: helpdesk
 ```
 
-从 `/b/forum` 或 `/b/helpdesk` 进入对应业务。每个目录位于 `resource/tool/` 下，可放多个 YAML 文件。每份文件是条目列表，必填字段为 `id`、`module`、`topic`、`answer`、`source`，可选 `aliases`。条目 ID 在业务内唯一。服务启动时加载，按中文分词检索当前业务，最多返回三条。
+从 `/b/forum` 或 `/b/helpdesk` 进入对应业务。业务可以直接引用本地仓库中的 Markdown。例如，在 `businesses.forum` 下填写：
+
+```yaml
+documents:
+  root: /absolute/path/to/forum
+  files:
+    - README.md
+    - docs/install.md
+  aliases:
+    "docs/install.md#快速开始": ["部署", "安装"]
+```
+
+`files` 是相对根目录的显式文件清单，章节别名可选。服务端在当前业务范围内自动检索，将最多三个片段随本轮问题送给模型。每个 Markdown 片段携带章节、相对路径、行号和内容版本。编辑或删除原文后，下一次检索更新对应索引；修改文件清单后重启。原始片段不会写入对话历史。旧的 `knowledgeDir` FAQ 仍可单独使用或与 Markdown 一起检索。
 
 调用 `POST /chat` 时，新会话通过 `businessId` 选择业务；续聊只需 `sessionId`。若显式设置顶层 `defaultBusiness`，根页面跳转到该业务，新会话也会使用它。已建会话始终沿用 SQLite 中记录的业务，旧版会话保留通用归属。
 

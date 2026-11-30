@@ -1,6 +1,9 @@
 import { renderInteraction } from "/interaction-ui.js";
 const $ = (id) => document.getElementById(id);
-const storageKey = "agent-harness-chats-v1";
+const businessId = /^\/b\/([^/]+)\/?$/.exec(location.pathname)?.[1];
+const base = businessId ? "/b/" + businessId : "";
+const storageKey = "agent-harness-chats-v1" + base;
+document.querySelector('a[href="/settings"]').href = base + "/settings";
 let chats = [],
   selected,
   pending = null,
@@ -213,6 +216,7 @@ async function send(text, preset, formReply) {
               }
             : {
                 sessionId: chat.sessionId,
+                businessId,
                 message: text,
                 stream: true,
                 images: sentImages.map((file) => file.id),
@@ -365,7 +369,7 @@ $("open-tools").onclick = async () => {
       "/tools" +
         (current()?.sessionId
           ? "?sessionId=" + encodeURIComponent(current().sessionId)
-          : ""),
+          : businessId ? "?businessId=" + encodeURIComponent(businessId) : ""),
     );
     if (!response.ok) throw new Error("读取工具失败");
     registeredTools = await response.json();
@@ -465,7 +469,7 @@ async function uploadFiles(files) {
     renderAttachments();
   }
 }
-fetch("/suggestions.json")
+fetch(base + "/suggestions.json")
   .then((response) => {
     if (!response.ok) throw new Error("入口加载失败");
     return response.json();

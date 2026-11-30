@@ -1,3 +1,4 @@
+import { loadBusinesses } from "../src/tools/business.ts";
 import { dirname } from "node:path";
 import { mkdirSync, readFileSync } from "node:fs";
 import { loadConfig } from "../src/config/index.ts";
@@ -39,6 +40,7 @@ const tasks = new TaskManager(
 const tools = config.application.knowledgeFile
   ? [loadKnowledgeTool(new URL("../resource/tool/" + config.application.knowledgeFile, import.meta.url))]
   : [];
+const businesses = loadBusinesses(config.application.businesses, new URL("../resource/tool/", import.meta.url));
 const interactions = new Interactions(config.runtime.interaction);
 const server = createHttpServer(
   createChatHandler(
@@ -47,7 +49,7 @@ const server = createHttpServer(
     config.runtime.compression,
     tasks,
     interactions,
-    { runtime: config.runtime, application: config.application },
+    { runtime: config.runtime, application: config.application, businesses },
   ),
   mode,
   tools,
@@ -58,6 +60,11 @@ const server = createHttpServer(
     : new URL("./chat-ui/", import.meta.url),
   config.runtime,
   new Map([
+    ...Array.from(businesses).flatMap(([id, business]): [string, {contentType: string; read(): string}][] => [
+      [`/b/${id}/suggestions.json`, { contentType: "application/json", read: () => JSON.stringify(business.suggestions ?? []) }],
+      [`/b/${id}/settings`, { contentType: "text/html; charset=utf-8", read: () => readFileSync(new URL("./chat-ui/settings.html", import.meta.url), "utf8") }],
+      [`/b/${id}/settings/scope.json`, { contentType: "application/json", read: () => JSON.stringify({businessName: business.name, role: business.role, taskSwitching: {enabled: false}, presets: []}) }],
+    ]),
     ["/suggestions.json", {
       contentType: "application/json; charset=utf-8",
       read: () => JSON.stringify(config.application.suggestions ?? []),
@@ -80,6 +87,8 @@ const server = createHttpServer(
       },
     }],
   ]),
+  businesses,
+  config.application.defaultBusiness,
 );
 const port = Number(process.env.PORT ?? 4318);
 server.listen(port, "127.0.0.1", () => {

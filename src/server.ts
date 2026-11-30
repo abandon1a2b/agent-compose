@@ -1,3 +1,4 @@
+import type { Business } from "./tools/business.ts";
 import { FormValidationError } from "./form-interaction.ts";
 import { uploadImage, getImage } from "./images.ts";
 import type { Interactions } from "./interactions.ts";
@@ -42,7 +43,7 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
   }
   if (!value || typeof value !== "object")
     throw new HttpError(400, "请求必须是对象");
-  const { message, sessionId, compress, preset, stream, images } =
+  const { message, sessionId, businessId, compress, preset, stream, images } =
     value as Record<string, unknown>;
   if (
     typeof message !== "string" ||
@@ -57,6 +58,8 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
   ) {
     throw new HttpError(400, "sessionId 格式错误");
   }
+  if (businessId !== undefined && (typeof businessId !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(businessId)))
+    throw new HttpError(400, "businessId 格式错误");
   if (compress !== undefined && typeof compress !== "boolean")
     throw new HttpError(400, "compress 必须是布尔值");
   if (
@@ -74,6 +77,7 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
   )
     throw new HttpError(400, "images 最多4个上传图片ID");
   return {
+    businessId: businessId as string | undefined,
     images: images as string[] | undefined,
     stream: stream as boolean | undefined,
     message: message.trim() || "请查看这些图片",
@@ -92,6 +96,8 @@ export function createHttpServer(
   uiRoot?: URL,
   runtime: { requestTimeoutMs?: number } = {},
   uiPages?: ReadonlyMap<string, { contentType: string; read(): string }>,
+  businesses?: ReadonlyMap<string, Business>,
+  defaultBusiness?: string,
 ) {
   return createServer(async (request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
@@ -105,6 +111,13 @@ export function createHttpServer(
       "/app.css": ["app.css", "text/css; charset=utf-8"],
       "/form-ui.js": ["form-ui.js", "text/javascript; charset=utf-8"],
     };
+    if (request.method === "GET" && uiRoot && path === "/" && defaultBusiness) {
+      response.writeHead(302, {location: "/b/" + defaultBusiness});
+      response.end();
+      return;
+    }
+    const entry = /^\/b\/([a-z][a-z0-9_-]*)\/?$/.exec(path);
+    if (entry && businesses?.has(entry[1])) assets[path] = assets["/"];
     const page = uiPages?.get(path);
     if (request.method === "GET" && uiRoot && (page || assets[path])) {
       try {
@@ -126,21 +139,19 @@ export function createHttpServer(
       return json(response, 200, { status: "ok", modelMode });
     }
     if (request.method === "GET" && path === "/tools") {
+      const params = new URL(request.url!, "http://localhost").searchParams;
+      const sessionId = params.get("sessionId");
+      const session = sessionId ? tasks?.store.session(sessionId) : undefined;
+      const requested = params.get("businessId");
+      if (sessionId && !session) return json(response, 404, {error: "会话不存在"});
+      if (session && requested && session.businessId !== requested) return json(response, 409, {error: "会话业务不匹配"});
+      const id = session ? session.businessId : requested ?? defaultBusiness;
+      const business = id ? businesses?.get(id) : undefined;
+      if (id && !business) return json(response, 404, {error: "业务不存在"});
       return json(
         response,
         200,
-        (tasks?.forSession(
-          new URL(request.url!, "http://localhost").searchParams.get(
-            "sessionId",
-          ) ?? "",
-        )
-          ? tasks.tools(
-              new URL(request.url!, "http://localhost").searchParams.get(
-                "sessionId",
-              )!,
-            )
-          : tools
-        ).map(({ name, description, parameters }) => ({
+        (business ? [business.tool] : sessionId && tasks?.forSession(sessionId) ? tasks.tools(sessionId) : tools).map(({ name, description, parameters }) => ({
           name,
           description,
           parameters,

@@ -35,6 +35,10 @@ export class SqliteStore {
         FOREIGN KEY(session_id,end_task_id) REFERENCES tasks(session_id,id)
       );
     `);
+    this.transaction(() => {
+      if (!this.db.prepare("PRAGMA table_info(sessions)").all().some(row => row.name === "business_id"))
+        this.db.exec("ALTER TABLE sessions ADD COLUMN business_id TEXT");
+    });
   }
   transaction<T>(write: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -56,6 +60,7 @@ export class SqliteStore {
     const row = this.db.prepare("SELECT * FROM sessions WHERE id=?").get(id);
     return (
       row && {
+        businessId: (row.business_id ?? undefined) as string | undefined,
         seq: Number(row.seq),
         taskId: row.context_task_id as string | null,
         context: JSON.parse(String(row.context_json)) as Conversation,
@@ -76,9 +81,9 @@ export class SqliteStore {
       const end = output.task?.id ?? null;
       const changed = this.db
         .prepare(
-          "UPDATE sessions SET seq=seq+1,context_json=?,context_task_id=? WHERE id=? AND seq=?",
+          "UPDATE sessions SET seq=seq+1,context_json=?,context_task_id=?,business_id=? WHERE id=? AND seq=? AND (seq=0 OR business_id IS ?)",
         )
-        .run(JSON.stringify(context), end, id, seq);
+        .run(JSON.stringify(context), end, output.businessId ?? null, id, seq, output.businessId ?? null);
       if (!changed.changes) throw new HttpError(409, "会话已更新，请重试");
       this.db
         .prepare(

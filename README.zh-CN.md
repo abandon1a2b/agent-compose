@@ -99,3 +99,23 @@ npm test
 库调用方可以将 `new SqliteStore(path)` 作为第四个参数传给 `TaskManager`，
 省略时使用内存数据库。Meilisearch 提供独立的 `indexSqlite(store, url, apiKey?)`
 批量索引适配器，默认关闭，应用不会连接或写入搜索服务。
+
+### 多业务问答
+
+根路径默认是简单对话。私有的 `configs/local.yaml` 可以声明多个独立入口。例如：
+
+```yaml
+businesses:
+  forum:
+    name: 论坛客服
+    role: 先查询知识库，再回答论坛问题。
+    knowledgeDir: forum
+  helpdesk:
+    name: 工单客服
+    role: 根据知识库解释工单流程。
+    knowledgeDir: helpdesk
+```
+
+从 `/b/forum` 或 `/b/helpdesk` 进入对应业务。每个目录位于 `resource/tool/` 下，可放多个 YAML 文件。每份文件是条目列表，必填字段为 `id`、`module`、`topic`、`answer`、`source`，可选 `aliases`。条目 ID 在业务内唯一。服务启动时加载，按中文分词检索当前业务，最多返回三条。
+
+调用 `POST /chat` 时，新会话通过 `businessId` 选择业务；续聊只需 `sessionId`。若显式设置顶层 `defaultBusiness`，根页面跳转到该业务，新会话也会使用它。已建会话始终沿用 SQLite 中记录的业务，旧版会话保留通用归属。

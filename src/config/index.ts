@@ -17,7 +17,15 @@ export type RuntimeConfig = {
   };
   compression: CompressionPolicy;
 };
+export type BusinessConfig = {
+  name: string;
+  role: string;
+  knowledgeDir: string;
+  suggestions?: { label: string; prompt: string }[];
+};
 export type ApplicationConfig = {
+  businesses?: Record<string, BusinessConfig>;
+  defaultBusiness?: string;
   schemaVersion: 1;
   id: string;
   role: string;
@@ -60,6 +68,16 @@ function freeze<T>(value: T): T {
     for (const item of Object.values(value)) freeze(item);
   }
   return value;
+}
+function validateSuggestions(suggestions: unknown) {
+  if (suggestions !== undefined) {
+    if (!Array.isArray(suggestions)) throw new Error("suggestions 必须是数组");
+    for (const suggestion of suggestions) {
+      keys(suggestion, ["label", "prompt"], "suggestion");
+      text(suggestion.label, "suggestion.label");
+      text(suggestion.prompt, "suggestion.prompt");
+    }
+  }
 }
 export function validateConfig(
   runtime: any,
@@ -124,6 +142,8 @@ export function validateConfig(
       "role",
       "summaryPrompt",
       "knowledgeFile",
+      "businesses",
+      "defaultBusiness",
       "subject",
       "scope",
       "taskSwitching",
@@ -134,14 +154,24 @@ export function validateConfig(
   );
   if (app.schemaVersion !== 1)
     throw new Error("application schemaVersion 必须是1");
-  if (app.suggestions !== undefined) {
-    if (!Array.isArray(app.suggestions)) throw new Error("suggestions 必须是数组");
-    for (const suggestion of app.suggestions) {
-      keys(suggestion, ["label", "prompt"], "suggestion");
-      text(suggestion.label, "suggestion.label");
-      text(suggestion.prompt, "suggestion.prompt");
+  validateSuggestions(app.suggestions);
+  if (app.businesses !== undefined) {
+    if (!mapping(app.businesses)) throw new Error("businesses 必须是对象");
+    const dirs = new Set<string>();
+    for (const [id, business] of Object.entries(app.businesses)) {
+      if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw new Error("业务 ID 格式错误");
+      keys(business, ["name", "role", "knowledgeDir", "suggestions"], "business");
+      const b = business as BusinessConfig;
+      text(b.name, "business.name");
+      text(b.role, "business.role");
+      if (typeof b.knowledgeDir !== "string" || !/^[a-zA-Z0-9_-]+$/.test(b.knowledgeDir) || dirs.has(b.knowledgeDir.toLowerCase()))
+        throw new Error("业务知识目录必须独立且为有效目录名");
+      dirs.add(b.knowledgeDir.toLowerCase());
+      validateSuggestions(b.suggestions);
     }
   }
+  if (app.defaultBusiness !== undefined && (typeof app.defaultBusiness !== "string" || !Object.hasOwn(app.businesses ?? {}, app.defaultBusiness)))
+    throw new Error("defaultBusiness 必须指向已配置业务");
   text(app.id, "id");
   text(app.role, "role");
   if (app.knowledgeFile !== undefined &&
@@ -317,9 +347,12 @@ export function loadConfig(
     }
     if (contents !== undefined) {
       const patch = parse(contents);
-      keys(patch, ["runtime", "application"], "local");
+      keys(patch, ["runtime", "application", "defaultBusiness", "businesses"], "local");
       if (Object.hasOwn(patch, "runtime")) runtime = overlay(runtime, patch.runtime);
       if (Object.hasOwn(patch, "application")) application = overlay(application, patch.application);
+      for (const key of ["businesses", "defaultBusiness"]) {
+        if (Object.hasOwn(patch, key)) application = overlay(application, { [key]: patch[key] });
+      }
     }
   }
   return validateConfig(runtime, application, executors);

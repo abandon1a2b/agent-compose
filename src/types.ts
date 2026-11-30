@@ -22,6 +22,7 @@ export type Model = {
   ) => Promise<Message>;
 };
 export type ChatInput = {
+  businessId?: string;
   formReply?: { id: string; fingerprint: string };
   sessionId?: string;
   message: string;
@@ -31,6 +32,7 @@ export type ChatInput = {
   preset?: import("./tasks/index.ts").Preset;
 };
 export type ChatOutput = {
+  businessId?: string;
   textParts?: string[];
   interactions?: import("./interactions.ts").Card[];
   task?: import("./tasks/index.ts").Task;

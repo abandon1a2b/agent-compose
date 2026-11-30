@@ -71,7 +71,7 @@
       });
     }
     try {
-      const response = await fetch('/settings/scope.json', { cache: 'no-store' });
+      const response = await fetch(location.pathname + '/scope.json', { cache: 'no-store' });
       if (!response.ok) throw new Error();
       const config = await response.json();
       byId('role').textContent = config.role;
@@ -80,7 +80,7 @@
         for (const topic of config.scope.allowedTopics) add(byId('topics'), 'li', topic);
       } else {
         byId('scope').replaceChildren();
-        add(byId('scope'), 'p', '通用对话，未限定话题。');
+        add(byId('scope'), 'p', config.businessName ?? '通用对话，未限定话题。');
       }
       byId('switching').textContent = config.taskSwitching.enabled
         ? '切换任务时，当前草稿会暂停。' : '当前配置已关闭任务切换。';

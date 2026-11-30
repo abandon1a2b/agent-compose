@@ -1,3 +1,4 @@
+import type { Business } from "./tools/business.ts";
 import { defaultRole } from "./config/defaults.ts";
 import type { RuntimeConfig, ApplicationConfig } from "./config/index.ts";
 import { estimateInputTokens } from "./token-budget.ts";
@@ -27,7 +28,7 @@ export function createChatHandler(
   options: Partial<CompressionPolicy> = {},
   tasks: TaskManager = new TaskManager(),
   interactions: Interactions = new Interactions(),
-  settings: { runtime?: RuntimeConfig; application?: ApplicationConfig } = {},
+  settings: { runtime?: RuntimeConfig; application?: ApplicationConfig; businesses?: ReadonlyMap<string, Business> } = {},
 ): ChatHandler {
   const policy = validateCompressionPolicy({
     ...defaultCompressionPolicy,
@@ -35,35 +36,41 @@ export function createChatHandler(
   });
   const active = new Set<string>();
   const app = settings.application;
-  const baseSystemPrompt =
-    (app?.role ?? defaultRole) +
-    (app?.scope
-      ? `\n允许话题：${app.scope.allowedTopics.join("；")}。明显无关的问题不展开回答，仅回复：${app.scope.outOfScopeReply}`
-      : "");
   const maxSteps = settings.runtime?.maxModelSteps ?? 6;
   const stopOnAwaitingUser =
     settings.runtime?.interaction.stopOnAwaitingUser ?? false;
-  const instructions = (
-    task: ReturnType<TaskManager["forSession"]>,
-    id: string,
-  ) =>
-    baseSystemPrompt +
-    "\n" +
-    interactions.instructions() +
-    (task ? "\n" + tasks.instructions(task) : "") +
-    (tasks.routingTools(id).length
-      ? "\n用户明确要求新任务或切换时用start_task；不明确时补问，不把旧草稿事实复制到新任务。暂停任务索引：" +
-        JSON.stringify(tasks.routingContext(id))
-      : "");
-
   return async (
-    { sessionId, message, compress, preset, images, formReply },
+    { sessionId, businessId: requested, message, compress, preset, images, formReply },
     signal,
     emit,
   ) => {
     const previous = sessionId ? tasks.store.session(sessionId) : undefined;
     if (sessionId && !previous)
       throw new HttpError(404, "会话不存在或服务已重启");
+    if (previous && requested !== undefined && requested !== previous.businessId)
+      throw new HttpError(409, "会话属于其他业务，请新建会话");
+    const businessId = previous ? previous.businessId : requested ?? app?.defaultBusiness;
+    const business = businessId === undefined ? undefined : settings.businesses?.get(businessId);
+    if (businessId !== undefined && !business) throw new HttpError(404, "业务不存在或已停用");
+    if (business && preset) throw new HttpError(400, "业务问答不支持任务");
+    const baseSystemPrompt =
+      (business?.role ?? app?.role ?? defaultRole) +
+      (!business && app?.scope
+        ? `\n允许话题：${app.scope.allowedTopics.join("；")}。明显无关的问题不展开回答，仅回复：${app.scope.outOfScopeReply}`
+        : "");
+    const instructions = (
+      task: ReturnType<TaskManager["forSession"]>,
+      id: string,
+    ) =>
+      baseSystemPrompt +
+      "\n" +
+      (business ? "" : interactions.instructions()) +
+      (task ? "\n" + tasks.instructions(task) : "") +
+      (!business && tasks.routingTools(id).length
+        ? "\n用户明确要求新任务或切换时用start_task；不明确时补问，不把旧草稿事实复制到新任务。暂停任务索引：" +
+          JSON.stringify(tasks.routingContext(id))
+        : "");
+
     const id = sessionId ?? randomUUID();
     if (active.has(id)) throw new HttpError(409, "该会话正在回答，请等待完成");
     const session = previous ?? {
@@ -73,10 +80,10 @@ export function createChatHandler(
     };
     active.add(id);
     try {
-      let task = tasks.ensure(id, preset);
+      let task = business ? undefined : tasks.ensure(id, preset);
       const startTaskId = task?.id;
       const cards: Card[] = [];
-      const availableTools = [
+      const availableTools = business ? [business.tool] : [
         ...(task ? tasks.tools(id) : tools),
         ...tasks.routingTools(id),
         ...interactions.tools(id, tasks, (card) => cards.push(card)),
@@ -176,7 +183,8 @@ export function createChatHandler(
       const output = {
         sessionId: id,
         interactions: cards,
-        task: tasks.forSession(id),
+        ...(businessId ? { businessId } : {}),
+        task: business ? undefined : tasks.forSession(id),
         reply: result.reply,
         textParts: turn
           .filter(

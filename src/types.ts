@@ -22,6 +22,8 @@ export type Model = {
   ) => Promise<Message>;
 };
 export type ChatInput = {
+  /** Internal hook executed inside the SQLite turn transaction. */
+  onTurnCommit?: (output: ChatOutput) => void;
   businessId?: string;
   formReply?: { id: string; fingerprint: string };
   sessionId?: string;

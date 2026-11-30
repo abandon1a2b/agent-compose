@@ -75,6 +75,7 @@ export class SqliteStore {
     messages: Message[],
     output: ChatOutput,
     form?: { id: string; fingerprint: string },
+    onTurnCommit?: (output: ChatOutput) => void,
   ) {
     this.transaction(() => {
       this.ensureSession(id);
@@ -101,6 +102,7 @@ export class SqliteStore {
           form?.id ?? null,
           form?.fingerprint ?? null,
         );
+      onTurnCommit?.(output);
     });
   }
   card(sessionId: string, id: string) {

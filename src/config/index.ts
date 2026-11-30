@@ -24,6 +24,7 @@ export type BusinessConfig = {
   suggestions?: { label: string; prompt: string }[];
 };
 export type ApplicationConfig = {
+  feishu?: {businessId: string; allowedGroupIds?: string[]};
   businesses?: Record<string, BusinessConfig>;
   defaultBusiness?: string;
   schemaVersion: 1;
@@ -143,6 +144,7 @@ export function validateConfig(
       "summaryPrompt",
       "knowledgeFile",
       "businesses",
+      "feishu",
       "defaultBusiness",
       "subject",
       "scope",
@@ -169,6 +171,13 @@ export function validateConfig(
       dirs.add(b.knowledgeDir.toLowerCase());
       validateSuggestions(b.suggestions);
     }
+  }
+  if (app.feishu !== undefined) {
+    keys(app.feishu, ["businessId", "allowedGroupIds"], "feishu");
+    const groups = app.feishu.allowedGroupIds;
+    if (groups !== undefined && (!Array.isArray(groups) || !groups.every(id => typeof id === "string" && /^oc_[a-zA-Z0-9]+$/.test(id))))
+      throw new Error("feishu.allowedGroupIds 必须是群 chat_id 列表");
+    if (typeof app.feishu.businessId !== "string" || !Object.hasOwn(app.businesses ?? {},app.feishu.businessId)) throw new Error("feishu.businessId 必须指向已配置业务");
   }
   if (app.defaultBusiness !== undefined && (typeof app.defaultBusiness !== "string" || !Object.hasOwn(app.businesses ?? {}, app.defaultBusiness)))
     throw new Error("defaultBusiness 必须指向已配置业务");

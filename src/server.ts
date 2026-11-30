@@ -98,6 +98,7 @@ export function createHttpServer(
   uiPages?: ReadonlyMap<string, { contentType: string; read(): string }>,
   businesses?: ReadonlyMap<string, Business>,
   defaultBusiness?: string,
+  channelHealth?: () => Record<string,string | undefined>,
 ) {
   return createServer(async (request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
@@ -136,7 +137,7 @@ export function createHttpServer(
     if (request.method === "GET" && path === "/presets")
       return json(response, 200, tasks?.definitions ?? []);
     if (request.method === "GET" && path === "/health") {
-      return json(response, 200, { status: "ok", modelMode });
+      return json(response, 200, { status: "ok", modelMode, ...channelHealth?.() });
     }
     if (request.method === "GET" && path === "/tools") {
       const params = new URL(request.url!, "http://localhost").searchParams;

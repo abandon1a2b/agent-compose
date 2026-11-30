@@ -119,3 +119,25 @@ businesses:
 从 `/b/forum` 或 `/b/helpdesk` 进入对应业务。每个目录位于 `resource/tool/` 下，可放多个 YAML 文件。每份文件是条目列表，必填字段为 `id`、`module`、`topic`、`answer`、`source`，可选 `aliases`。条目 ID 在业务内唯一。服务启动时加载，按中文分词检索当前业务，最多返回三条。
 
 调用 `POST /chat` 时，新会话通过 `businessId` 选择业务；续聊只需 `sessionId`。若显式设置顶层 `defaultBusiness`，根页面跳转到该业务，新会话也会使用它。已建会话始终沿用 SQLite 中记录的业务，旧版会话保留通用归属。
+
+### 飞书群内问答
+
+在私有的 `configs/local.yaml` 中将应用机器人绑定到已声明的业务：
+
+```yaml
+application:
+  feishu:
+    businessId: gooseforum
+    allowedGroupIds: []
+```
+
+在项目根目录的 `.env` 设置 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 并重启服务。
+在飞书开放平台添加机器人能力，选择长连接接收事件，订阅 `im.message.receive_v1`，
+授予接收群聊中 @ 机器人的消息及以应用身份发消息的权限，使配置在目标租户生效。
+`GET /health` 的 `feishu` 字段显示连接状态。默认应用不启用飞书。
+
+只有获准的群内明确 @ 本机器人的文本会触发问答。可在本地配置中预先填写 allowedGroupIds，或在 .env 配置 FEISHU_APPROVER_OPEN_ID 并重启服务，启用管理员私聊审批。未授权群每条新的文本 @ 都会收到当前授权状态，已在群里的机器人同样适用。未知群首次 @ 时向指定管理员发送一条申请，包含业务和群 ID。管理员在同一租户私聊机器人，按通知回复「批准 申请码」或「拒绝 申请码」。决定保存在 SQLite；批准后从下一次 @ 开始回答。连接和入群保持静默。审批需开通接收单聊消息权限。
+
+群回复使用 JSON 2.0 卡片，需开通 cardkit:card:write。生成期间更新同一张卡片，最后展示完整回答。若创建卡片失败，该条消息改用文本回复；卡片已发送后，更新失败会重试同一卡片。单实例使用 SQLite 保存收件箱、群会话映射和待发送回复。
+同一条入站消息按租户、应用与消息 ID 去重。网络失败会退避重试，同一次回复复用飞书发送幂等标识；
+单阶段连续失败五次后停止自动重试，记录仍在 `feishu_messages`。

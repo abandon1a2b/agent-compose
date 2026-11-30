@@ -1,3 +1,4 @@
+import { startFeishu } from "../src/channels/feishu.ts";
 import { loadBusinesses } from "../src/tools/business.ts";
 import { dirname } from "node:path";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -42,15 +43,17 @@ const tools = config.application.knowledgeFile
   : [];
 const businesses = loadBusinesses(config.application.businesses, new URL("../resource/tool/", import.meta.url));
 const interactions = new Interactions(config.runtime.interaction);
-const server = createHttpServer(
-  createChatHandler(
+const chat = createChatHandler(
     model,
     tools,
     config.runtime.compression,
     tasks,
     interactions,
     { runtime: config.runtime, application: config.application, businesses },
-  ),
+  );
+let feishu: ReturnType<typeof startFeishu> | undefined;
+const server = createHttpServer(
+  chat,
   mode,
   tools,
   tasks,
@@ -89,9 +92,11 @@ const server = createHttpServer(
   ]),
   businesses,
   config.application.defaultBusiness,
+  () => feishu ? {feishu:feishu.status()} : {},
 );
 const port = Number(process.env.PORT ?? 4318);
 server.listen(port, "127.0.0.1", () => {
+  if (config.application.feishu) feishu = startFeishu(tasks.store,config.application.feishu.businessId,chat,config.runtime.requestTimeoutMs,config.application.feishu.allowedGroupIds);
   console.log(`Agent Harness · http://127.0.0.1:${port} · model=${mode}`);
 });
 server.on("error", (error) => {
@@ -99,6 +104,7 @@ server.on("error", (error) => {
   process.exitCode = 1;
 });
 const shutdown = () => {
+  feishu?.close();
   server.closeAllConnections();
   server.close(() => process.exit(0));
 };

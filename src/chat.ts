@@ -40,7 +40,7 @@ export function createChatHandler(
   const stopOnAwaitingUser =
     settings.runtime?.interaction.stopOnAwaitingUser ?? false;
   return async (
-    { sessionId, businessId: requested, message, compress, preset, images, formReply },
+    { sessionId, businessId: requested, message, compress, preset, images, formReply, onTurnCommit },
     signal,
     emit,
   ) => {
@@ -206,6 +206,7 @@ export function createChatHandler(
         beforeSwitch.length ? [...beforeSwitch, ...turn.slice(1)] : turn,
         output,
         formReply,
+        onTurnCommit,
       );
       return output;
     } finally {

@@ -18,10 +18,11 @@ export type Model = {
     messages: Message[],
     tools: Tool[],
     signal: AbortSignal,
-    options?: { maxOutputTokens?: number; onDelta?: (text: string) => void },
+    options?: { purpose?: "summary"; maxOutputTokens?: number; onDelta?: (text: string) => void },
   ) => Promise<Message>;
 };
 export type ChatInput = {
+  formReply?: { id: string; fingerprint: string };
   sessionId?: string;
   message: string;
   compress?: boolean;

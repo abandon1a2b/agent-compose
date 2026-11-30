@@ -65,7 +65,7 @@ export function renderForm(card, { el, submitForm, save, isBusy }) {
         ? "表单已失效，请在对话中请求新表单"
         : (card.fieldErrors?._form ??
           card.formError ??
-          "填写后继续对话；提交信息不代表确认发布。"),
+          "填写后继续对话；提交信息不代表确认执行。"),
     "muted",
   );
   const submit = el(

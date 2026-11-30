@@ -60,7 +60,7 @@ export function renderInteraction(
           ) {
             const img = el("img");
             img.src = parsed.href;
-            img.alt = "待发布图片";
+            img.alt = "图片预览";
             img.className = "message-image";
             box.append(img);
           }

@@ -12,3 +12,6 @@ __pycache__/
 data/
 .DS_Store
 examples/chatkit/
+
+# Private overrides for the local application
+/configs/local.yaml

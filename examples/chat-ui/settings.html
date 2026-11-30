@@ -75,8 +75,13 @@
       if (!response.ok) throw new Error();
       const config = await response.json();
       byId('role').textContent = config.role;
-      byId('reply').textContent = config.scope.outOfScopeReply;
-      for (const topic of config.scope.allowedTopics) add(byId('topics'), 'li', topic);
+      if (config.scope) {
+        byId('reply').textContent = config.scope.outOfScopeReply;
+        for (const topic of config.scope.allowedTopics) add(byId('topics'), 'li', topic);
+      } else {
+        byId('scope').replaceChildren();
+        add(byId('scope'), 'p', '通用对话，未限定话题。');
+      }
       byId('switching').textContent = config.taskSwitching.enabled
         ? '切换任务时，当前草稿会暂停。' : '当前配置已关闭任务切换。';
       if (!config.presets.length) add(byId('presets'), 'p', '当前未配置任务。');
@@ -88,7 +93,7 @@
         const list = document.createElement('ul');
         for (const field of preset.fields) {
           const source = field.draftBy === 'assistant' ? 'AI 起草' : '用户提供';
-          const requirement = field.required ? '发布时必填' : '选填';
+          const requirement = field.required ? '执行时必填' : '选填';
           add(list, 'li', field.label + '（' + source + ' · ' + requirement + '）');
         }
         item.append(list);

@@ -1,5 +1,5 @@
 import { mockExecutor } from "./fixtures/executor.ts";
-import { presets } from "../integrations/content-service/presets.ts";
+import { presets } from "./fixtures/presets.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { uploadImage, resolveImages, getImage } from "../src/images.ts";
@@ -65,22 +65,22 @@ test("model-generated interaction rejects code and arbitrary action properties",
     /不合法/,
   );
   await tool.execute(
-    { kind: "question", title: "请选择风格", options: ["原木", "现代"] },
+    { kind: "question", title: "请选择优先级", options: ["紧急", "普通"] },
     new AbortController().signal,
   );
-  assert.equal(cards[0].title, "请选择风格");
+  assert.equal(cards[0].title, "请选择优先级");
   assert.equal(cards[0].kind, "question");
 });
 test("confirmation card binds real snapshot, rejects stale revision and cannot cross sessions", async () => {
   const tasks = new TaskManager(mockExecutor(), presets),
     ui = new Interactions(),
     cards: any[] = [];
-  const task = tasks.ensure("s", "publish_article")!;
+  const task = tasks.ensure("s", "save_note")!;
   const tool = ui.tools("s", tasks, (c) => cards.push(c))[0];
   assert.throws(
     () =>
       tool.execute(
-        { kind: "confirmation", title: "发布" },
+        { kind: "confirmation", title: "执行" },
         new AbortController().signal,
       ),
     /未准备/,
@@ -102,8 +102,8 @@ test("confirmation card binds real snapshot, rejects stale revision and cannot c
   const result = await ui.confirm(cards[1].id, "s", tasks);
   assert.equal(result.result?.mock, true);
   assert.equal(
-    (await ui.confirm(cards[1].id, "s", tasks)).result?.publicationId,
-    result.result?.publicationId,
+    (await ui.confirm(cards[1].id, "s", tasks)).result?.executionId,
+    result.result?.executionId,
   );
 });
 
@@ -123,8 +123,8 @@ test("visible text before a tool call is retained alongside the final response",
                   name: "render_interaction",
                   arguments: JSON.stringify({
                     kind: "question",
-                    title: "选择风格",
-                    options: ["原木"],
+                    title: "选择优先级",
+                    options: ["紧急"],
                   }),
                 },
               ],

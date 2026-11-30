@@ -1,5 +1,5 @@
 import { mockExecutor } from "./fixtures/executor.ts";
-import { presets } from "../integrations/content-service/presets.ts";
+import { presets } from "./fixtures/presets.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskManager, type TaskExecutor } from "../src/tasks/index.ts";
@@ -9,21 +9,21 @@ import { mockModel } from "../src/mock-model.ts";
 import { createHttpServer } from "../src/server.ts";
 import { once } from "node:events";
 const draft = {
-  title: "原木之家",
-  content: "保留地板，增加收纳。",
-  city: "上海",
-  area: 90,
+  title: "检查清单",
+  content: "核对输入并记录结果。",
+  owner: "小陈",
+  hours: 90,
   images: ["https://example.com/mock.jpg"],
 };
-test("case requires fields, cannot publish without confirmation, and stale version is rejected", async () => {
+test("item registration requires fields, cannot execute without confirmation, and stale version is rejected", async () => {
   const m = new TaskManager(mockExecutor(), presets);
-  let t = m.ensure("s", "publish_case")!;
+  let t = m.ensure("s", "register_item")!;
   await assert.rejects(m.confirm(t.id, "s", 0), /未准备/);
   const executor = createToolExecutor(m.tools("s"));
   assert.equal(
     (
       await executor(
-        { id: "x", name: "publish_case", arguments: "{}" },
+        { id: "x", name: "register_item", arguments: "{}" },
         new AbortController().signal,
       )
     ).ok,
@@ -37,24 +37,24 @@ test("case requires fields, cannot publish without confirmation, and stale versi
   assert.equal(result.result?.mock, true);
   assert.equal(result.status, "succeeded");
   const replay = await m.confirm(t.id, "s", 2);
-  assert.equal(replay.result?.publicationId, result.result?.publicationId);
+  assert.equal(replay.result?.executionId, result.result?.executionId);
   assert.throws(() => m.update(t.id, "s", 2, { title: "再修改" }), /不能修改/);
 });
-test("article shares workflow but has distinct fields and session ownership", async () => {
+test("note task shares workflow but has distinct fields and session ownership", async () => {
   const m = new TaskManager(mockExecutor(), presets);
-  const t = m.ensure("a", "publish_article")!;
+  const t = m.ensure("a", "save_note")!;
   assert.throws(() => m.get(t.id, "b"), /不存在/);
-  assert.throws(() => m.update(t.id, "a", 0, { area: 90 }), /不支持/);
+  assert.throws(() => m.update(t.id, "a", 0, { hours: 90 }), /不支持/);
   const ready = m.update(t.id, "a", 0, { title: "标题", content: "正文" });
   assert.deepEqual(ready.missing, []);
   const result = await m.confirm(t.id, "a", 1);
   assert.equal(result.status, "succeeded");
-  assert.throws(() => m.ensure("a", "publish_case"), /新建对话/);
+  assert.throws(() => m.ensure("a", "register_item"), /新建对话/);
 });
 test("invalid fields cannot satisfy validation and cancellation blocks confirmation", async () => {
   const m = new TaskManager(mockExecutor(), presets);
-  const t = m.ensure("s", "publish_case")!;
-  assert.throws(() => m.update(t.id, "s", 0, { area: -1 }), /面积/);
+  const t = m.ensure("s", "register_item")!;
+  assert.throws(() => m.update(t.id, "s", 0, { hours: -1 }), /预计工时/);
   assert.throws(
     () => m.update(t.id, "s", 0, { images: ["javascript:alert(1)"] }),
     /URL/,
@@ -67,17 +67,17 @@ test("invalid fields cannot satisfy validation and cancellation blocks confirmat
 test("concurrent confirmations execute once and bind the unchanged snapshot", async () => {
   let release!: () => void,
     count = 0;
-  let published: any;
-  const publisher: TaskExecutor = {
+  let invocation: any;
+  const executor: TaskExecutor = {
     async execute(_p, d, s, key) {
       count++;
-      published = { d, s, key };
+      invocation = { d, s, key };
       await new Promise<void>((r) => (release = r));
-      return { mock: true, publicationId: "mock-one", message: "模拟成功" };
+      return { mock: true, executionId: "mock-one", message: "模拟成功" };
     },
   };
-  const m = new TaskManager(publisher, presets);
-  const t = m.ensure("s", "publish_case")!;
+  const m = new TaskManager(executor, presets);
+  const t = m.ensure("s", "register_item")!;
   m.update(t.id, "s", 0, draft);
   const a = m.confirm(t.id, "s", 1),
     b = m.confirm(t.id, "s", 1);
@@ -89,22 +89,22 @@ test("concurrent confirmations execute once and bind the unchanged snapshot", as
   assert.throws(() => m.cancel(t.id, "s"), /不能取消/);
   release();
   assert.deepEqual(await a, await b);
-  assert.deepEqual(published.d, draft);
-  assert.equal(published.s.id, "demo");
+  assert.deepEqual(invocation.d, draft);
+  assert.equal(invocation.s.id, "demo");
 });
-test("failed publication retries the same idempotency key", async () => {
+test("failed execution retries the same idempotency key", async () => {
   const keys: string[] = [];
   const m = new TaskManager(
     {
       async execute(_p, _d, _s, key) {
         keys.push(key);
         if (keys.length === 1) throw new Error("test");
-        return { mock: true, publicationId: "mock-id", message: "ok" };
+        return { mock: true, executionId: "mock-id", message: "ok" };
       },
     },
     presets,
   );
-  const t = m.ensure("s", "publish_article")!;
+  const t = m.ensure("s", "save_note")!;
   m.update(t.id, "s", 0, { title: "t", content: "c" });
   assert.equal((await m.confirm(t.id, "s", 1)).status, "failed");
   assert.equal((await m.confirm(t.id, "s", 1)).status, "succeeded");
@@ -129,10 +129,10 @@ test("HTTP task endpoints enforce version, session capability and duplicate conf
     });
   try {
     const chat = await (
-      await post("/chat", { message: "开始", preset: "publish_article" })
+      await post("/chat", { message: "开始", preset: "save_note" })
     ).json();
     const task = chat.task;
-    assert.equal(task.preset, "publish_article");
+    assert.equal(task.preset, "save_note");
     assert.equal(
       (
         await post(`/tasks/${task.id}/confirm`, {
@@ -146,7 +146,7 @@ test("HTTP task endpoints enforce version, session capability and duplicate conf
       await post(`/tasks/${task.id}/draft`, {
         sessionId: chat.sessionId,
         version: 0,
-        patch: { title: "测试文章", content: "测试正文" },
+        patch: { title: "测试备注", content: "测试正文" },
       })
     ).json();
     assert.equal(updated.status, "awaiting_confirmation");
@@ -171,7 +171,7 @@ test("HTTP task endpoints enforce version, session capability and duplicate conf
         version: 1,
       })
     ).json();
-    assert.equal(a.result.publicationId, b.result.publicationId);
+    assert.equal(a.result.executionId, b.result.executionId);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));

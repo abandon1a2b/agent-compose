@@ -1,3 +1,4 @@
+import { parse } from "yaml";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
@@ -21,8 +22,10 @@ export type ApplicationConfig = {
   id: string;
   role: string;
   subject: { id: string; name: string };
-  scope: { mode: "prompt"; allowedTopics: string[]; outOfScopeReply: string };
+  summaryPrompt?: string;
+  scope?: { mode: "prompt"; allowedTopics: string[]; outOfScopeReply: string };
   taskSwitching: { enabled: boolean; previousTask: "pause"; reuseDraft: "ask" };
+  suggestions?: { label: string; prompt: string }[];
   presets: (TaskDefinition & {
     executor: string;
     confirmationRequired: boolean;
@@ -118,32 +121,46 @@ export function validateConfig(
       "schemaVersion",
       "id",
       "role",
+      "summaryPrompt",
       "subject",
       "scope",
       "taskSwitching",
+      "suggestions",
       "presets",
     ],
     "application",
   );
   if (app.schemaVersion !== 1)
     throw new Error("application schemaVersion 必须是1");
+  if (app.suggestions !== undefined) {
+    if (!Array.isArray(app.suggestions)) throw new Error("suggestions 必须是数组");
+    for (const suggestion of app.suggestions) {
+      keys(suggestion, ["label", "prompt"], "suggestion");
+      text(suggestion.label, "suggestion.label");
+      text(suggestion.prompt, "suggestion.prompt");
+    }
+  }
   text(app.id, "id");
   text(app.role, "role");
+  if (app.summaryPrompt !== undefined) text(app.summaryPrompt, "summaryPrompt");
+  app = {subject: {id: "local", name: "本地用户"}, taskSwitching: {enabled: false, previousTask: "pause", reuseDraft: "ask"}, ...app};
   keys(app.subject, ["id", "name"], "subject");
   text(app.subject.id, "subject.id");
   text(app.subject.name, "subject.name");
   if (app.subject.id.length > 100 || app.subject.name.length > 200)
     throw new Error("主体标识超长");
-  keys(app.scope, ["mode", "allowedTopics", "outOfScopeReply"], "scope");
-  if (app.scope.mode !== "prompt")
-    throw new Error("当前仅支持 prompt 范围策略，不提供严格语义拦截保证");
-  if (
-    !Array.isArray(app.scope.allowedTopics) ||
-    !app.scope.allowedTopics.length
-  )
-    throw new Error("allowedTopics 不能为空");
-  app.scope.allowedTopics.forEach((t: any) => text(t, "topic"));
-  text(app.scope.outOfScopeReply, "outOfScopeReply");
+  if (app.scope !== undefined) {
+    keys(app.scope, ["mode", "allowedTopics", "outOfScopeReply"], "scope");
+    if (app.scope.mode !== "prompt")
+      throw new Error("当前仅支持 prompt 范围策略，不提供严格语义拦截保证");
+    if (
+      !Array.isArray(app.scope.allowedTopics) ||
+      !app.scope.allowedTopics.length
+    )
+      throw new Error("allowedTopics 不能为空");
+    app.scope.allowedTopics.forEach((t: any) => text(t, "topic"));
+    text(app.scope.outOfScopeReply, "outOfScopeReply");
+  }
   keys(
     app.taskSwitching,
     ["enabled", "previousTask", "reuseDraft"],
@@ -264,14 +281,41 @@ export function validateConfig(
     version,
   });
 }
+function mapping(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function overlay(base: unknown, patch: unknown): unknown {
+  if (!mapping(base) || !mapping(patch)) return patch;
+  return {
+    ...base,
+    ...Object.fromEntries(Object.entries(patch).map(([key, value]) => [
+      key, overlay(Object.hasOwn(base, key) ? base[key] : undefined, value),
+    ])),
+  };
+}
+
 export function loadConfig(
   runtimePath: string | URL,
   applicationPath: string | URL,
   executors: Record<string, ExecutorBinding>,
+  localPath?: string | URL,
 ) {
-  return validateConfig(
-    JSON.parse(readFileSync(runtimePath, "utf8")),
-    JSON.parse(readFileSync(applicationPath, "utf8")),
-    executors,
-  );
+  let runtime = parse(readFileSync(runtimePath, "utf8"));
+  let application = parse(readFileSync(applicationPath, "utf8"));
+  if (localPath) {
+    let contents: string | undefined;
+    try {
+      contents = readFileSync(localPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (contents !== undefined) {
+      const patch = parse(contents);
+      keys(patch, ["runtime", "application"], "local");
+      if (Object.hasOwn(patch, "runtime")) runtime = overlay(runtime, patch.runtime);
+      if (Object.hasOwn(patch, "application")) application = overlay(application, patch.application);
+    }
+  }
+  return validateConfig(runtime, application, executors);
 }

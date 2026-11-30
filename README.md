@@ -4,7 +4,6 @@
   <a href="https://github.com/abandon1a2b/agent-compose/actions/workflows/ci.yml"><img src="https://github.com/abandon1a2b/agent-compose/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.18-339933?style=flat-square" alt="Node.js 22.18+" />
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square" alt="Strict TypeScript" />
-  <img src="https://img.shields.io/badge/runtime_dependencies-0-24292f?style=flat-square" alt="Zero runtime dependencies" />
   <img src="https://img.shields.io/badge/status-experimental-8b6caf?style=flat-square" alt="Experimental" />
 </p>
 
@@ -18,7 +17,7 @@
 
 AgentCompose connects a model to registered tools, manages conversation context, and lets users participate through model-authored forms and confirmation cards. Business integrations stay outside the core.
 
-The included reference app uses **DeepSeek** and a content-publishing demo. The runtime accepts an injected `Model`, `Tool[]`, and `TaskExecutor`; the demo is one composition, not the framework's domain.
+The included reference app uses **DeepSeek** for general chat. The runtime accepts an injected `Model`, `Tool[]`, and `TaskExecutor`; the demo is one composition, not the framework's domain.
 
 | Capability | Implementation |
 | --- | --- |
@@ -28,20 +27,20 @@ The included reference app uses **DeepSeek** and a content-publishing demo. The 
 | **Tasks** | Versioned drafts, pause/switch/resume, executor bindings and configuration versions |
 | **Human interaction** | Model-authored questions, forms and version-bound confirmations |
 | **Images** | Local upload, previews and multimodal messages through the DeepSeek adapter |
-| **Configuration** | Validated JSON application definitions and runtime policies |
+| **Configuration** | Validated YAML application definitions and runtime policies |
 | **Separation of concerns** | Core, integrations and reference clients have distinct directories |
 
-> **Status:** an experimental, single-process implementation for local development. Sessions, tasks, interactions and uploaded images are in memory. Production persistence, authentication and distributed execution are not implemented.
+> **Status:** an experimental, single-process implementation for local development. The local application persists sessions, turns and tasks in SQLite at `data/agent-compose.sqlite` (override with `SQLITE_PATH`). Uploaded images use process memory. The optional Meilisearch indexing adapter is disabled by default.
 
 ## Quick start
 
-**Requirements:** Node.js **22.18+** and npm. Node runs TypeScript directly; no build step or runtime package installation is required beyond the project's development tooling.
+**Requirements:** Node.js **22.18+** and npm. Install dependencies with npm. Node runs TypeScript directly.
 
 ```bash
 git clone https://github.com/abandon1a2b/agent-compose.git
 cd agent-compose
 npm ci
- cp .env.example .env
+cp .env.example .env
 ```
 
 Set your own `DEEPSEEK_API_KEY` in `.env`, then run:
@@ -60,18 +59,11 @@ For an **offline smoke check** without a model key:
 MODEL_MODE=mock npm run dev
 ```
 
-Mock mode supports basic text/history and time-tool checks. It does not replace a real model's language understanding, vision or form generation.
+Mock mode supports basic text and history checks. It does not replace a real model's language understanding, vision or form generation.
 
 ### Try it
 
-- **Tool chaining:** “For this renovation case, calculate 29 items at 137 each, plus 41 delivery, using the calculation tool.”
-- **Image input:** attach a PNG, JPEG or WebP interior photo and ask the model to describe it.
-- **Interactive forms:** ask for a form with a city text field and an area number field.
-- **Task switching:** select a demo publishing task, then ask to switch to the other task.
-
-The bundled application has a Chinese-language business scope. Edit [`configs/applications/decoration.json`](configs/applications/decoration.json) to change its role, scope or presets.
-
-By default, publication is **simulated**. An optional local content service can be connected with `CONTENT_SERVICE_URL`; it is not bundled in this repository. See [the adapter contract](docs/content-service.md).
+Send a message, then ask the assistant to recall your previous message. The default app starts with no registered tools, tasks or interaction cards.
 
 ## Architecture
 
@@ -97,9 +89,8 @@ src/                           Core execution, protocols and included infrastruc
   tasks/                       Generic task state and execution contracts
   config/                      Configuration validation and versioning
 configs/
-  runtime.json                 Execution and context policies
-  applications/decoration.json Sample business application
-integrations/content-service/  Optional publishing adapter and Mock implementation
+  runtime.yaml                 Execution and context policies
+  applications/chat.yaml       Default chat and history-summary prompts
 examples/
   local-app.ts                 Composition root for npm start / npm run dev
   chat-ui/                     Reference browser client
@@ -112,28 +103,13 @@ The included DeepSeek, HTTP and in-memory image implementations are infrastructu
 
 ## Configuration over business branches
 
-[`configs/runtime.json`](configs/runtime.json) controls execution limits, timeouts, interaction types and compaction:
-
-```json
-{
-  "maxModelSteps": 6,
-  "requestTimeoutMs": 60000,
-  "interaction": {
-    "stopOnAwaitingUser": true,
-    "allowedKinds": ["question", "form", "confirmation"],
-    "maxFormFields": 6
-  }
-}
-```
-
-*Excerpt only; use the complete file in the repository.*
-
-Application configuration defines role, allowed topics, task fields and executor names. Actual API calls belong in integration code. Unknown keys, invalid limits and unknown executor registrations fail at startup.
+[`configs/runtime.yaml`](configs/runtime.yaml) controls execution limits, timeouts, interaction types and compaction. Edit [chat.yaml](configs/applications/chat.yaml) to change the conversation prompt (`role`), summarization prompt (`summaryPrompt`), or welcome suggestions. Applications may optionally supply a topic scope and register task executors.
 
 - `HARNESS_RUNTIME_CONFIG` and `HARNESS_APPLICATION_CONFIG` select alternate files.
+- The local app overlays an optional, Git-ignored `configs/local.yaml` with top-level `runtime` and `application` sections. Nested mappings merge by key and lists replace the base list. Restart after edits.
 - Secrets, model endpoint and deployment addresses stay in environment variables.
 - Configurations are loaded as immutable startup snapshots and assigned a version hash.
-- **Restart after editing JSON configuration.** Current tasks are not migrated across restarts.
+- **Restart after editing YAML configuration.** Current tasks are not migrated across restarts.
 - Topic restrictions are prompt-based, not a guaranteed semantic firewall.
 
 ## Model-authored interaction, trusted execution
@@ -143,10 +119,10 @@ The model can request a form using a constrained protocol:
 ```json
 {
   "kind": "form",
-  "title": "Tell me about your space",
+  "title": "Describe the task",
   "fields": [
-    { "id": "city", "type": "text", "label": "City", "required": true },
-    { "id": "area", "type": "number", "label": "Area", "unit": "m²", "min": 0.01, "required": true }
+    { "id": "owner", "type": "text", "label": "Owner", "required": true },
+    { "id": "hours", "type": "number", "label": "Estimated effort", "unit": "hours", "min": 0.01, "required": true }
   ],
   "submitLabel": "Continue"
 }
@@ -180,7 +156,7 @@ export function serve(model: Model) {
 }
 ```
 
-Importing `src/index.ts` does not start a server. Business operations implement [`TaskExecutor`](src/tasks/executor.ts), which returns a generic result rather than requiring publishing-specific identifiers.
+Importing `src/index.ts` does not start a server. Business operations implement [`TaskExecutor`](src/tasks/executor.ts), which returns a generic result with application-defined fields.
 
 ## Development
 
@@ -193,7 +169,7 @@ Tests use local fixtures and protocol stubs; they do not require a real model ke
 
 ## Current boundaries
 
-- **In-memory state:** server restarts invalidate sessions, tasks, approvals and image references.
+- **Uploaded images:** server restarts invalidate local image references.
 - **Local-only reference server:** no production authentication or multi-tenant identity layer.
 - **No distributed workers or durable recovery:** external side effects must implement their own idempotency.
 - **Estimated token budgets:** compaction uses a heuristic, not an exact provider tokenizer.

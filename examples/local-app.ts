@@ -1,25 +1,22 @@
-import { readFileSync } from "node:fs";
-import { MockContentPublisher } from "../integrations/content-service/mock-publisher.ts";
+import { dirname } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
 import { loadConfig } from "../src/config/index.ts";
-import { contentExecutors } from "../integrations/content-service/executors.ts";
-import { ContentServicePublisher } from "../integrations/content-service/publisher.ts";
 import { Interactions } from "../src/interactions.ts";
 import { TaskManager } from "../src/tasks/index.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { loadModel } from "../src/model.ts";
 import { createHttpServer } from "../src/server.ts";
-import { tools } from "../src/tools/index.ts";
+import type { Tool } from "../src/types.ts";
 
-const provider = process.env.CONTENT_SERVICE_URL
-  ? new ContentServicePublisher(process.env.CONTENT_SERVICE_URL)
-  : new MockContentPublisher();
-const executors = contentExecutors(provider);
+import { SqliteStore } from "../src/storage.ts";
+
 const config = loadConfig(
   process.env.HARNESS_RUNTIME_CONFIG ??
-    new URL("../configs/runtime.json", import.meta.url),
+    new URL("../configs/runtime.yaml", import.meta.url),
   process.env.HARNESS_APPLICATION_CONFIG ??
-    new URL("../configs/applications/decoration.json", import.meta.url),
-  executors,
+    new URL("../configs/applications/chat.yaml", import.meta.url),
+  {},
+  new URL("../configs/local.yaml", import.meta.url),
 );
 const { mode, model } = loadModel({
   ...process.env,
@@ -27,38 +24,19 @@ const { mode, model } = loadModel({
     config.runtime.compression.reservedOutputTokens,
   ),
 });
+const sqlitePath = process.env.SQLITE_PATH ?? "data/agent-compose.sqlite";
+mkdirSync(dirname(sqlitePath), { recursive: true });
 const tasks = new TaskManager(
-  {
-    target: {
-      label:
-        provider.mode === "local"
-          ? "本地内容服务（非线上发布）"
-          : "模拟内容发布",
-      simulated: provider.mode !== "local",
-    },
-    requiresConfirmation: (preset) =>
-      executors[
-        config.application.presets.find((p) => p.id === preset)!.executor
-      ].requiresConfirmation,
-    execute: (preset, draft, subject, key) => {
-      const definition = config.application.presets.find(
-        (p) => p.id === preset,
-      )!;
-      return executors[definition.executor].execute(
-        preset,
-        draft,
-        subject,
-        key,
-      );
-    },
-  },
+  undefined,
   config.application.presets,
   {
     switching: config.application.taskSwitching.enabled,
     configVersion: config.version,
     subject: config.application.subject,
   },
+  new SqliteStore(sqlitePath),
 );
+const tools: Tool[] = [];
 const interactions = new Interactions(config.runtime.interaction);
 const server = createHttpServer(
   createChatHandler(
@@ -78,6 +56,10 @@ const server = createHttpServer(
     : new URL("./chat-ui/", import.meta.url),
   config.runtime,
   new Map([
+    ["/suggestions.json", {
+      contentType: "application/json; charset=utf-8",
+      read: () => JSON.stringify(config.application.suggestions ?? []),
+    }],
     ["/settings", {
       contentType: "text/html; charset=utf-8",
       read: () => readFileSync(new URL("./chat-ui/settings.html", import.meta.url), "utf8"),

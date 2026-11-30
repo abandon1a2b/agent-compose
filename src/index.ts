@@ -13,3 +13,5 @@ export type {
   ApplicationConfig,
   ExecutorBinding,
 } from "./config/index.ts";
+export { SqliteStore } from "./storage.ts";
+export { indexSqlite } from "./meilisearch.ts";

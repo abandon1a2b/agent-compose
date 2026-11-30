@@ -6,16 +6,16 @@ import { validateConfig } from "../src/config/index.ts";
 import { Interactions } from "../src/interactions.ts";
 const runtime = () =>
   JSON.parse(
-    readFileSync(new URL("../configs/runtime.json", import.meta.url), "utf8"),
+    readFileSync(new URL("./fixtures/task-runtime.json", import.meta.url), "utf8"),
   );
 const application = () =>
   JSON.parse(
     readFileSync(
-      new URL("../configs/applications/decoration.json", import.meta.url),
+      new URL("./fixtures/task-application.json", import.meta.url),
       "utf8",
     ),
   );
-test("read-only no-input task executes without publication concepts or confirmation", async () => {
+test("read-only no-input task executes without confirmation", async () => {
   const tasks = new TaskManager(
     {
       target: { label: "查询服务" },
@@ -36,7 +36,7 @@ test("read-only no-input task executes without publication concepts or confirmat
   const result = await tasks.executeTask(task.id, "s");
   assert.equal(result.status, "succeeded");
   assert.deepEqual(result.result, { message: "查询完成", data: { count: 3 } });
-  assert.ok(!("publicationId" in result.result!));
+  assert.ok(!("executionId" in result.result!));
 });
 test("code-registered write capability cannot be downgraded through definitions", () => {
   assert.throws(

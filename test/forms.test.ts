@@ -9,19 +9,19 @@ import {
 } from "../src/form-interaction.ts";
 import { Interactions, type Card } from "../src/interactions.ts";
 import { TaskManager } from "../src/tasks/index.ts";
-import { presets } from "../integrations/content-service/presets.ts";
+import { presets } from "./fixtures/presets.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { createHttpServer } from "../src/server.ts";
 import type { ChatOutput, Model } from "../src/types.ts";
 const fields = parseFields([
-  { id: "city", type: "text", label: "城市", required: true },
-  { id: "area", type: "number", label: "面积", required: true, min: 0.01 },
+  { id: "owner", type: "text", label: "负责人", required: true },
+  { id: "hours", type: "number", label: "预计工时", required: true, min: 0.01 },
 ]);
 function fixture() {
   const tasks = new TaskManager(mockExecutor(), presets),
     ui = new Interactions(),
     cards: Card[] = [];
-  tasks.ensure("s", "publish_case");
+  tasks.ensure("s", "register_item");
   const tool = ui.tools("s", tasks, (c) => cards.push(c))[0];
   tool.execute(
     { kind: "form", title: "补充信息", fields },
@@ -40,41 +40,41 @@ test("all supported field types validate without coercing or dropping unknown in
   const fs = parseFields([
     ...fields,
     { id: "note", type: "textarea", label: "备注", maxLength: 10 },
-    { id: "style", type: "select", label: "风格", options: ["原木", "现代"] },
+    { id: "priority", type: "select", label: "优先级", options: ["紧急", "普通"] },
     {
-      id: "rooms",
+      id: "checks",
       type: "multiselect",
-      label: "房间",
-      options: ["客厅", "卧室"],
+      label: "检查项",
+      options: ["输入", "输出"],
     },
   ]);
   assert.deepEqual(
     validateValues(fs, {
-      city: " 杭州 ",
-      area: 110,
+      owner: " 小林 ",
+      hours: 110,
       note: "备注",
-      style: "原木",
-      rooms: ["客厅"],
+      priority: "紧急",
+      checks: ["输入"],
     }),
-    { city: "杭州", area: 110, note: "备注", style: "原木", rooms: ["客厅"] },
+    { owner: "小林", hours: 110, note: "备注", priority: "紧急", checks: ["输入"] },
   );
   assert.throws(
     () =>
       validateValues(fs, {
-        city: "",
-        area: "110",
-        rooms: ["不存在"],
+        owner: "",
+        hours: "110",
+        checks: ["不存在"],
         extra: "x",
       }),
     (e) => {
       const errors = (e as FormValidationError).fieldErrors;
-      return !!errors.city && !!errors.area && !!errors.rooms && !!errors._form;
+      return !!errors.owner && !!errors.hours && !!errors.checks && !!errors._form;
     },
   );
 });
 test("reject model defaults, arbitrary controls, duplicate or unsafe IDs", () => {
   for (const fs of [
-    [{ id: "city", type: "text", label: "城市", default: "杭州" }],
+    [{ id: "owner", type: "text", label: "负责人", default: "小林" }],
     [{ id: "x", type: "script", label: "x" }],
     [fields[0], fields[0]],
     [{ id: "__proto__", type: "text", label: "x" }],
@@ -96,7 +96,7 @@ test("form submission remains structured, has no direct draft write or approval,
   const a = ui.reply(
     card.id,
     "s",
-    { city: "杭州", area: 110 },
+    { owner: "小林", hours: 110 },
     "r1",
     tasks,
     chat,
@@ -105,7 +105,7 @@ test("form submission remains structured, has no direct draft write or approval,
   const b = ui.reply(
     card.id,
     "s",
-    { city: "杭州", area: 110 },
+    { owner: "小林", hours: 110 },
     "r2",
     tasks,
     chat,
@@ -116,13 +116,13 @@ test("form submission remains structured, has no direct draft write or approval,
   await Promise.all([a, b]);
   assert.equal(calls, 1);
   assert.equal(payload.type, "form_reply");
-  assert.equal(typeof payload.values.area, "number");
+  assert.equal(typeof payload.values.hours, "number");
   assert.deepEqual(tasks.forSession("s")!.draft, {});
   assert.equal(tasks.forSession("s")!.status, "collecting");
   await ui.reply(
     card.id,
     "s",
-    { area: 110, city: "杭州" },
+    { hours: 110, owner: "小林" },
     "r3",
     tasks,
     chat,
@@ -133,7 +133,7 @@ test("form submission remains structured, has no direct draft write or approval,
     ui.reply(
       card.id,
       "s",
-      { city: "上海", area: 110 },
+      { owner: "小陈", hours: 110 },
       "r4",
       tasks,
       chat,
@@ -151,7 +151,7 @@ test("cross-session and stale draft replies cannot call the model", async () => 
     ui.reply(
       card.id,
       "other",
-      { city: "杭州", area: 110 },
+      { owner: "小林", hours: 110 },
       "r",
       tasks,
       chat,
@@ -165,7 +165,7 @@ test("cross-session and stale draft replies cannot call the model", async () => 
     ui.reply(
       card.id,
       "s",
-      { city: "杭州", area: 110 },
+      { owner: "小林", hours: 110 },
       "r",
       tasks,
       chat,
@@ -185,7 +185,7 @@ test("failed continuation can retry without marking the form completed", async (
     ui.reply(
       card.id,
       "s",
-      { city: "杭州", area: 110 },
+      { owner: "小林", hours: 110 },
       "r",
       tasks,
       chat,
@@ -196,7 +196,7 @@ test("failed continuation can retry without marking the form completed", async (
   await ui.reply(
     card.id,
     "s",
-    { city: "杭州", area: 110 },
+    { owner: "小林", hours: 110 },
     "r",
     tasks,
     chat,
@@ -229,7 +229,7 @@ test("HTTP reply uses stored schema, returns field errors and continues the exis
         };
       if (last.role === "user") {
         userPayload = JSON.parse(last.content);
-        return { role: "assistant", content: "收到杭州110" };
+        return { role: "assistant", content: "收到小林110" };
       }
       return { role: "assistant", content: "请填写" };
     },
@@ -256,14 +256,14 @@ test("HTTP reply uses stored schema, returns field errors and continues the exis
     const invalid = await post(`/interactions/${id}/reply`, {
       sessionId: initial.sessionId,
       requestId: "a",
-      values: { city: "", area: -1 },
+      values: { owner: "", hours: -1 },
     });
     assert.equal(invalid.status, 400);
-    assert.ok((await invalid.json()).fieldErrors.area);
+    assert.ok((await invalid.json()).fieldErrors.hours);
     const valid = await post(`/interactions/${id}/reply`, {
       sessionId: initial.sessionId,
       requestId: "b",
-      values: { city: "杭州", area: 110 },
+      values: { owner: "小林", hours: 110 },
       stream: true,
     });
     const events = (await valid.text())
@@ -271,7 +271,7 @@ test("HTTP reply uses stored schema, returns field errors and continues the exis
       .split("\n")
       .map((x) => JSON.parse(x));
     assert.equal(events.at(-1).result.sessionId, initial.sessionId);
-    assert.deepEqual(userPayload.values, { city: "杭州", area: 110 });
+    assert.deepEqual(userPayload.values, { owner: "小林", hours: 110 });
   } finally {
     server.closeAllConnections();
     server.close();

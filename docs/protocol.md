@@ -10,7 +10,7 @@ Content-Type: application/json
 ```
 
 ```json
-{"message":"请帮我整理一篇装修文章","preset":"publish_article","stream":true}
+{"message":"你好，请简短介绍一下你能做什么。","stream":true}
 ```
 
 Optional fields: `sessionId` to continue a conversation, `images` containing uploaded image IDs, and `compress: true` to request a compaction attempt. Send the preset on the first turn; subsequent task changes can be handled by registered routing tools.
@@ -19,7 +19,7 @@ With `stream: true`, the response is newline-delimited JSON (`application/x-ndjs
 
 ```json
 {"type":"step_start","step":1}
-{"type":"text_delta","text":"请提供文章内容。"}
+{"type":"text_delta","text":"你好，有什么可以帮你？"}
 {"type":"tool_start","name":"render_interaction"}
 {"type":"tool_end","name":"render_interaction","ok":true}
 {"type":"done","result":{"sessionId":"...","reply":"...","interactions":[],"modelCalls":1,"toolCalls":[],"compression":{}}}
@@ -47,7 +47,7 @@ Content-Type: application/json
 ```
 
 ```json
-{"sessionId":"...","requestId":"client-generated-id","values":{"city":"杭州","area":110},"stream":true}
+{"sessionId":"...","requestId":"client-generated-id","values":{"owner":"小林","hours":2},"stream":true}
 ```
 
 The server validates against its stored definition and continues the same conversation with a structured user message. Invalid fields return `fieldErrors`; invalid JSON or session references are rejected. Repeated submissions with the same normalized answer reuse the result. A stale task revision requires a new form.
@@ -83,6 +83,6 @@ Pass IDs in `/chat`'s `images` array. The model adapter resolves them to multimo
 | `POST /tasks/:id/confirm` | `{sessionId, version}` |
 | `POST /tasks/:id/cancel` | `{sessionId}` |
 
-Task execution requirements come from registered code capabilities. Read-only tasks may execute without approval; tasks that require confirmation cannot be downgraded by JSON configuration.
+Task execution requirements come from registered code capabilities. Read-only tasks may execute without approval; tasks that require confirmation cannot be downgraded by application configuration.
 
-These endpoints currently use in-memory session identifiers as local access references. Integrate a real identity and permission layer before exposing them beyond local development.
+These endpoints currently use session identifiers as local access references. Integrate a real identity and permission layer before exposing them beyond local development.

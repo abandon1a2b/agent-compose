@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Model } from "./types.ts";
-import { SUMMARY_SYSTEM_PROMPT } from "./compression.ts";
 
 /** Explicit offline demo for checking the loop, not a replacement for the DeepSeek API. */
 export const mockModel: Model = {
-  async complete(messages) {
+  async complete(messages, tools, _signal, options) {
     const last = messages.at(-1)!;
-    if (messages[0]?.content.startsWith(SUMMARY_SYSTEM_PROMPT)) {
+    if (options?.purpose === "summary") {
       const data = JSON.parse(last.content) as {
         previousSummary: string;
         turns: { role: string; content: string }[][];
@@ -31,7 +30,7 @@ export const mockModel: Model = {
     }
     if (last.role === "tool")
       return { role: "assistant", content: `[Mock] 工具返回：${last.content}` };
-    if (/时间|几点|\btime\b/i.test(last.content)) {
+    if (tools.some(tool => tool.name === "get_current_time") && /时间|几点|\btime\b/i.test(last.content)) {
       return {
         role: "assistant",
         content: "",

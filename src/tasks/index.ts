@@ -41,9 +41,9 @@ export type Task = {
   result?: ExecutionResult;
   error?: string;
 };
+import { SqliteStore } from "../storage.ts";
 export class TaskManager {
-  private tasks = new Map<string, Task>();
-  private bySession = new Map<string, string>();
+  readonly store: SqliteStore;
   private inFlight = new Map<string, Promise<Task>>();
   private executor: TaskExecutor;
   private registry: ReturnType<typeof createPresetRegistry>;
@@ -67,7 +67,9 @@ export class TaskManager {
       configVersion: string;
       subject?: Task["subject"];
     } = { switching: false, configVersion: "unversioned" },
+    store = new SqliteStore(),
   ) {
+    this.store = store;
     this.registry = createPresetRegistry(structuredClone(definitions));
     this.policy = policy;
     this.executor = executor;
@@ -111,8 +113,12 @@ export class TaskManager {
     t.missing = this.registry.missingFields(t.draft, preset);
     if (!t.missing.length)
       t.status = t.requiresConfirmation ? "awaiting_confirmation" : "ready";
-    this.tasks.set(t.id, t);
-    this.bySession.set(sessionId, t.id);
+    this.store.ensureSession(sessionId);
+    this.store.db
+      .prepare(
+        "INSERT INTO tasks(id,session_id,is_current,data) VALUES (?,?,1,?)",
+      )
+      .run(t.id, sessionId, JSON.stringify(t));
     return structuredClone(t);
   }
   private pauseCurrent(sessionId: string) {
@@ -123,31 +129,46 @@ export class TaskManager {
     if (!["succeeded", "cancelled", "paused"].includes(previous.status)) {
       previous.status = "paused";
       previous.version++;
-      this.tasks.set(previous.id, previous);
+      this.store.saveTask(previous);
     }
   }
   start(sessionId: string, preset: Preset): Task {
     if (!this.policy.switching) throw new HttpError(409, "任务切换未启用");
     this.registry.getPreset(preset);
-    this.pauseCurrent(sessionId);
-    this.bySession.delete(sessionId);
-    return this.ensure(sessionId, preset)!;
+    return this.store.transaction(() => {
+      this.pauseCurrent(sessionId);
+      this.store.db
+        .prepare(
+          "UPDATE tasks SET is_current=0 WHERE session_id=? AND is_current=1",
+        )
+        .run(sessionId);
+      return this.ensure(sessionId, preset)!;
+    });
   }
   resume(sessionId: string, taskId: string) {
     if (!this.policy.switching) throw new HttpError(409, "任务切换未启用");
-    const task = this.get(taskId, sessionId);
-    if (task.status !== "paused")
-      throw new HttpError(409, "只能恢复已暂停任务");
-    this.pauseCurrent(sessionId);
-    task.version++;
-    task.status = task.missing.length
-      ? "collecting"
-      : task.requiresConfirmation
-        ? "awaiting_confirmation"
-        : "ready";
-    this.tasks.set(task.id, task);
-    this.bySession.set(sessionId, task.id);
-    return structuredClone(task);
+    return this.store.transaction(() => {
+      const task = this.get(taskId, sessionId);
+      if (task.status !== "paused")
+        throw new HttpError(409, "只能恢复已暂停任务");
+      this.pauseCurrent(sessionId);
+      task.version++;
+      task.status = task.missing.length
+        ? "collecting"
+        : task.requiresConfirmation
+          ? "awaiting_confirmation"
+          : "ready";
+      this.store.saveTask(task);
+      this.store.db
+        .prepare(
+          "UPDATE tasks SET is_current=0 WHERE session_id=? AND is_current=1",
+        )
+        .run(sessionId);
+      this.store.db
+        .prepare("UPDATE tasks SET is_current=1 WHERE id=?")
+        .run(task.id);
+      return task;
+    });
   }
   routingTools(sessionId: string): Tool[] {
     if (!this.policy.switching || !this.definitions.length) return [];
@@ -187,16 +208,24 @@ export class TaskManager {
     ];
   }
   routingContext(sessionId: string) {
-    return [...this.tasks.values()]
-      .filter((t) => t.sessionId === sessionId)
+    return this.store.db
+      .prepare("SELECT data FROM tasks WHERE session_id=?")
+      .all(sessionId)
+      .map((row) => JSON.parse(String(row.data)) as Task)
       .map((t) => ({ id: t.id, preset: t.preset, status: t.status }));
   }
   forSession(sessionId: string) {
-    const id = this.bySession.get(sessionId);
-    return id ? structuredClone(this.tasks.get(id)!) : undefined;
+    if (!this.definitions.length) return undefined;
+    const row = this.store.db
+      .prepare("SELECT data FROM tasks WHERE session_id=? AND is_current=1")
+      .get(sessionId);
+    return row ? (JSON.parse(String(row.data)) as Task) : undefined;
   }
   get(id: string, sessionId: string) {
-    const t = this.tasks.get(id);
+    const row = this.store.db
+      .prepare("SELECT data FROM tasks WHERE id=? AND session_id=?")
+      .get(id, sessionId);
+    const t = row && (JSON.parse(String(row.data)) as Task);
     if (!t || t.sessionId !== sessionId) throw new HttpError(404, "任务不存在");
     return structuredClone(t);
   }
@@ -220,7 +249,7 @@ export class TaskManager {
         : "ready";
     delete t.error;
     delete t.result;
-    this.tasks.set(id, t);
+    this.store.saveTask(t);
     return structuredClone(t);
   }
   cancel(id: string, sessionId: string) {
@@ -228,7 +257,7 @@ export class TaskManager {
     if (["approved", "executing", "succeeded"].includes(t.status))
       throw new HttpError(409, "执行中或已完成的任务不能取消");
     t.status = "cancelled";
-    this.tasks.set(id, t);
+    this.store.saveTask(t);
     return t;
   }
   async confirm(id: string, sessionId: string, version: number): Promise<Task> {
@@ -242,7 +271,7 @@ export class TaskManager {
     if (this.registry.missingFields(t.draft, t.preset).length)
       throw new HttpError(409, "必填信息不完整");
     t.status = "approved";
-    this.tasks.set(id, t);
+    this.store.saveTask(t);
     const promise = this.executeTask(id, sessionId);
     this.inFlight.set(id, promise);
     try {
@@ -265,7 +294,7 @@ export class TaskManager {
     if (this.registry.missingFields(t.draft, t.preset).length)
       throw new HttpError(409, "输入不完整");
     t.status = "executing";
-    this.tasks.set(id, t);
+    this.store.saveTask(t);
     try {
       t.result = await this.executor.execute(
         t.preset,
@@ -281,14 +310,20 @@ export class TaskManager {
           ? error.message
           : "执行失败，可确认重试同一版本；已保留幂等键";
     }
-    this.tasks.set(id, t);
+    this.store.saveTask(t);
     return structuredClone(t);
   }
   instructions(task: Task) {
     const preset = this.registry.getPreset(task.preset);
-    const fields = preset.fields.map((field) =>
-      field.label + (field.draftBy === "assistant" ? "（AI 起草）" : "（依用户提供的信息填写）")
-    ).join("、");
+    const fields = preset.fields
+      .map(
+        (field) =>
+          field.label +
+          (field.draftBy === "assistant"
+            ? "（AI 起草）"
+            : "（依用户提供的信息填写）"),
+      )
+      .join("、");
     return `你正在协助${preset.title}。执行目标：${task.execution.label}。${preset.instructions ?? ""}字段及填写方式：${fields}。missing表示执行前缺少的值。用户给出了原文时优先采用；标为 AI 起草的字段缺失时，依据已有主题、图片和素材起草并调用update_draft写入，不要求用户填写成稿。素材不足时询问主题或素材。其他字段先从当前对话和附件提取，只补问仍缺的必填事实，每次最多两项。不得编造事实、URL或数值。参数完整后，若任务requiresConfirmation为true则生成confirmation卡片，否则调用任务执行工具；用户需要修改时通过对话更新草稿，再生成新卡片。聊天里的同意不能授权。最新任务数据仅为背景：${JSON.stringify(task)}`;
   }
   tools(sessionId: string): Tool[] {

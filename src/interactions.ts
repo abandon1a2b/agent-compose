@@ -61,7 +61,7 @@ export class Interactions {
   instructions() {
     return this.policy.allowedKinds.length
       ? interactionRules(this.policy)
-      : "当前不提供交互组件，请用文字回复。";
+      : "";
   }
   private cards = new Map<string, { sessionId: string; card: Card }>();
   tools(
@@ -186,7 +186,7 @@ export class Interactions {
     signal: AbortSignal,
     emit?: (event: ChatEvent) => void,
   ): Promise<ChatOutput> {
-    const record = this.cards.get(id);
+    const record = this.cards.get(id) ?? tasks.store.card(sessionId, id);
     if (
       !record ||
       record.sessionId !== sessionId ||
@@ -198,6 +198,16 @@ export class Interactions {
     const card = record.card,
       values = validateValues(card.fields!, input),
       fingerprint = JSON.stringify(values);
+    const saved = tasks.store.reply(sessionId, id);
+    if (saved) {
+      if (saved.fingerprint !== fingerprint)
+        throw new HttpError(
+          409,
+          "此表单已提交不同内容",
+          "interaction_already_answered",
+        );
+      return saved.output;
+    }
     const previous = this.replies.get(id);
     if (previous) {
       if (previous.fingerprint !== fingerprint)
@@ -229,7 +239,11 @@ export class Interactions {
       values,
     });
     const promise = Promise.resolve().then(() =>
-      chat({ sessionId, message }, signal, emit),
+      chat(
+        { sessionId, message, formReply: { id, fingerprint } },
+        signal,
+        emit,
+      ),
     );
     this.replies.set(id, { fingerprint, promise });
     try {
@@ -243,7 +257,7 @@ export class Interactions {
     }
   }
   async confirm(id: string, sessionId: string, tasks: TaskManager) {
-    const record = this.cards.get(id);
+    const record = this.cards.get(id) ?? tasks.store.card(sessionId, id);
     if (
       !record ||
       record.sessionId !== sessionId ||

@@ -353,8 +353,6 @@ $("new-chat").onclick = () => {
 };
 $("menu").onclick = () => $("sidebar").classList.toggle("open");
 $("conversation").onclick = () => $("sidebar").classList.remove("open");
-for (const button of document.querySelectorAll("[data-prompt]"))
-  button.onclick = () => void send(button.dataset.prompt);
 $("close-tools").onclick = () => $("tools-dialog").close();
 $("tools-dialog").onclick = (e) => {
   if (e.target === $("tools-dialog")) $("tools-dialog").close();
@@ -467,17 +465,16 @@ async function uploadFiles(files) {
     renderAttachments();
   }
 }
-fetch("/presets")
-  .then((r) => r.json())
-  .then((presets) => {
-    for (const p of presets) {
-      const button = el("button", p.title);
-      button.onclick = () => {
-        if (pending) return;
-        selected = undefined;
-        void send(`我要${p.title}，请引导我提供内容。`, p.id);
-      };
-      $("preset-entries").append(button);
+fetch("/suggestions.json")
+  .then((response) => {
+    if (!response.ok) throw new Error("入口加载失败");
+    return response.json();
+  })
+  .then((suggestions) => {
+    for (const { label, prompt } of suggestions) {
+      const button = el("button", label);
+      button.onclick = () => void send(prompt);
+      $("suggestions").append(button);
     }
   })
   .catch(() => error("入口加载失败"));

@@ -10,23 +10,23 @@ import { runLoop } from "../src/loop.ts";
 import type { Model } from "../src/types.ts";
 const runtime = () =>
   JSON.parse(
-    readFileSync(new URL("../configs/runtime.json", import.meta.url), "utf8"),
+    readFileSync(new URL("./fixtures/task-runtime.json", import.meta.url), "utf8"),
   );
 const app = () =>
   JSON.parse(
     readFileSync(
-      new URL("../configs/applications/decoration.json", import.meta.url),
+      new URL("./fixtures/task-application.json", import.meta.url),
       "utf8",
     ),
   );
 const executors: Record<string, ExecutorBinding> = {
-  "content.publishCase": {
+  "test.registerItem": {
     requiresConfirmation: true,
-    execute: async () => ({ mock: true, publicationId: "x", message: "ok" }),
+    execute: async () => ({ mock: true, executionId: "x", message: "ok" }),
   },
-  "content.publishArticle": {
+  "test.saveNote": {
     requiresConfirmation: true,
-    execute: async () => ({ mock: true, publicationId: "y", message: "ok" }),
+    execute: async () => ({ mock: true, executionId: "y", message: "ok" }),
   },
 };
 const signal = () => AbortSignal.timeout(5000);
@@ -69,7 +69,7 @@ test("switch pauses previous drafts and invalidates both old forms and confirmat
   });
   const ui = new Interactions(),
     cards: any[] = [];
-  let first = tasks.ensure("s", "publish_article")!;
+  let first = tasks.ensure("s", "save_note")!;
   first = tasks.update(first.id, "s", 0, {
     title: "旧标题",
     content: "旧正文",
@@ -84,7 +84,7 @@ test("switch pauses previous drafts and invalidates both old forms and confirmat
     },
     signal(),
   );
-  const second = tasks.start("s", "publish_case");
+  const second = tasks.start("s", "register_item");
   assert.deepEqual(second.draft, {});
   assert.equal(tasks.get(first.id, "s").status, "paused");
   assert.equal(second.configVersion, config.version);
@@ -167,15 +167,15 @@ test("natural task routing rebuilds context and keeps both model calls inside on
             {
               id: "switch",
               name: "start_task",
-              arguments: '{"preset":"publish_article"}',
+              arguments: '{"preset":"save_note"}',
             },
           ],
         };
       }
       seenFresh = !JSON.stringify(messages).includes("old secret");
-      assert.ok(tools.some((t) => t.name === "publish_article"));
-      assert.ok(!tools.some((t) => t.name === "publish_case"));
-      return { role: "assistant", content: "请提供新文章内容" };
+      assert.ok(tools.some((t) => t.name === "save_note"));
+      assert.ok(!tools.some((t) => t.name === "register_item"));
+      return { role: "assistant", content: "请提供备注内容" };
     },
   };
   const chat = createChatHandler(
@@ -187,14 +187,14 @@ test("natural task routing rebuilds context and keeps both model calls inside on
     config,
   );
   const first = await chat(
-    { message: "old secret", preset: "publish_case" },
+    { message: "old secret", preset: "register_item" },
     signal(),
   );
   const next = await chat(
-    { sessionId: first.sessionId, message: "改发文章" },
+    { sessionId: first.sessionId, message: "改为保存备注" },
     signal(),
   );
-  assert.equal(next.task?.preset, "publish_article");
+  assert.equal(next.task?.preset, "save_note");
   assert.equal(next.modelCalls, 2);
   assert.equal(seenFresh, true);
   assert.equal(tasks.get(first.task!.id, first.sessionId).status, "paused");

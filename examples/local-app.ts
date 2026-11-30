@@ -6,7 +6,7 @@ import { TaskManager } from "../src/tasks/index.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { loadModel } from "../src/model.ts";
 import { createHttpServer } from "../src/server.ts";
-import type { Tool } from "../src/types.ts";
+import { loadKnowledgeTool } from "../src/tools/knowledge.ts";
 
 import { SqliteStore } from "../src/storage.ts";
 
@@ -36,7 +36,9 @@ const tasks = new TaskManager(
   },
   new SqliteStore(sqlitePath),
 );
-const tools: Tool[] = [];
+const tools = config.application.knowledgeFile
+  ? [loadKnowledgeTool(new URL("../resource/tool/" + config.application.knowledgeFile, import.meta.url))]
+  : [];
 const interactions = new Interactions(config.runtime.interaction);
 const server = createHttpServer(
   createChatHandler(

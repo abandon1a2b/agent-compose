@@ -8,12 +8,13 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env examples/local-app.ts",
-    "dev": "node --watch --env-file-if-exists=.env examples/local-app.ts",
+    "dev": "nodemon --watch src --watch examples/local-app.ts --watch configs --watch resource/tool --ext ts,yaml,yml,json --exec \"node --env-file-if-exists=.env examples/local-app.ts\"",
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
+    "nodemon": "3.1.11",
     "typescript": "5.9.3"
   },
   "description": "A lightweight TypeScript agent harness for tools, context, tasks, and human interaction.",

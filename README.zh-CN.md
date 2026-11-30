@@ -64,6 +64,8 @@ runtime:
     keepRecentTurns: 6
 ```
 
+开发模式会监听仓库内的配置和私有知识库。修改后等服务重新启动，再刷新页面。可在本地配置里设置 `application.knowledgeFile`，填写 `resource/tool/` 下的 YAML 文件名。文件内容是条目列表，每条包含 `topic`、`answer` 和 `source`。整个目录由 Git 忽略。
+
 通用的任务、表单、确认和工具执行接口保留在 `src/`，供其他应用按需组合。
 
 ## 开发与测试

@@ -22,6 +22,7 @@ export type ApplicationConfig = {
   id: string;
   role: string;
   subject: { id: string; name: string };
+  knowledgeFile?: string;
   summaryPrompt?: string;
   scope?: { mode: "prompt"; allowedTopics: string[]; outOfScopeReply: string };
   taskSwitching: { enabled: boolean; previousTask: "pause"; reuseDraft: "ask" };
@@ -122,6 +123,7 @@ export function validateConfig(
       "id",
       "role",
       "summaryPrompt",
+      "knowledgeFile",
       "subject",
       "scope",
       "taskSwitching",
@@ -142,6 +144,9 @@ export function validateConfig(
   }
   text(app.id, "id");
   text(app.role, "role");
+  if (app.knowledgeFile !== undefined &&
+      (typeof app.knowledgeFile !== "string" || !/^[a-zA-Z0-9_-]+\.ya?ml$/.test(app.knowledgeFile)))
+    throw new Error("knowledgeFile 必须是 resource/tool 下的 YAML 文件名");
   if (app.summaryPrompt !== undefined) text(app.summaryPrompt, "summaryPrompt");
   app = {subject: {id: "local", name: "本地用户"}, taskSwitching: {enabled: false, previousTask: "pause", reuseDraft: "ask"}, ...app};
   keys(app.subject, ["id", "name"], "subject");

@@ -24,7 +24,7 @@ export type BusinessConfig = {
   suggestions?: { label: string; prompt: string }[];
 };
 export type ApplicationConfig = {
-  feishu?: {businessId: string; allowedGroupIds?: string[]};
+  feishu?: {businessId: string; allowedGroupIds?: string[]; allowedUserIds?: string[]};
   businesses?: Record<string, BusinessConfig>;
   defaultBusiness?: string;
   schemaVersion: 1;
@@ -173,7 +173,10 @@ export function validateConfig(
     }
   }
   if (app.feishu !== undefined) {
-    keys(app.feishu, ["businessId", "allowedGroupIds"], "feishu");
+    keys(app.feishu, ["businessId", "allowedGroupIds", "allowedUserIds"], "feishu");
+    const users = app.feishu.allowedUserIds;
+    if (users !== undefined && (!Array.isArray(users) || !users.every(id => typeof id === "string" && /^ou_[a-zA-Z0-9_-]+$/.test(id))))
+      throw new Error("feishu.allowedUserIds 必须是用户 open_id 列表");
     const groups = app.feishu.allowedGroupIds;
     if (groups !== undefined && (!Array.isArray(groups) || !groups.every(id => typeof id === "string" && /^oc_[a-zA-Z0-9]+$/.test(id))))
       throw new Error("feishu.allowedGroupIds 必须是群 chat_id 列表");

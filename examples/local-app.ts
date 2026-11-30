@@ -96,7 +96,7 @@ const server = createHttpServer(
 );
 const port = Number(process.env.PORT ?? 4318);
 server.listen(port, "127.0.0.1", () => {
-  if (config.application.feishu) feishu = startFeishu(tasks.store,config.application.feishu.businessId,chat,config.runtime.requestTimeoutMs,config.application.feishu.allowedGroupIds);
+  if (config.application.feishu) feishu = startFeishu(tasks.store,config.application.feishu.businessId,chat,config.runtime.requestTimeoutMs,config.application.feishu.allowedGroupIds,config.application.feishu.allowedUserIds);
   console.log(`Agent Harness · http://127.0.0.1:${port} · model=${mode}`);
 });
 server.on("error", (error) => {

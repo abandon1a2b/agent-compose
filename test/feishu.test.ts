@@ -88,7 +88,10 @@ test("authorized group mentions keep context, deduplicate and resume pending rep
   const first = open();
   const a = event("m1", "first"),
     b = event("m2", "follow up");
-  first.inbox.receive({ ...a, message: { ...a.message, chat_type: "p2p" } });
+  first.inbox.receive({
+    ...a,
+    message: { ...a.message, chat_type: "unknown" },
+  });
   first.inbox.receive({ ...a, message: { ...a.message, mentions: [] } });
   first.inbox.receive({
     ...a,
@@ -213,7 +216,14 @@ test("group approval requires the configured administrator and streams into one 
     box.receive(event("again", ""));
     await box.drain();
     assert.equal(statuses.length, 2);
-    assert.ok(statuses.every((s) => s.includes("等待")));
+    assert.ok(
+      statuses.every(
+        (s) =>
+          s.includes("等待") &&
+          s.includes("chat_id：chat") &&
+          s.includes("application.feishu.allowedGroupIds"),
+      ),
+    );
     assert.equal(notices.length, 1);
     decide("stranger", "tenant", "批准");
     decide("owner", "other", "批准");
@@ -259,6 +269,110 @@ test("group approval requires the configured administrator and streams into one 
     await box.drain();
     assert.match(statuses.at(-1)!, /拒绝/);
     assert.equal(modelCalls, 2);
+  } finally {
+    store.db.close();
+  }
+});
+
+test("private /whoami replies to the sender without granting approval", async () => {
+  const store = new SqliteStore();
+  const replies: string[] = [];
+  try {
+    const box = feishuInbox(
+      store,
+      "app",
+      "forum",
+      async () => assert.fail(),
+      async (id, text) => {
+        assert.equal(id, "m");
+        replies.push(text);
+      },
+      5000,
+      [],
+      () => "bot",
+      { approver: "someone-else" },
+    );
+    const probe = event("m", "/whoami");
+    await box.receive({
+      ...probe,
+      sender: { ...probe.sender, sender_id: { open_id: "ou_current" } },
+      message: {
+        ...probe.message,
+        chat_type: "p2p",
+        content: JSON.stringify({ text: "/whoami" }),
+      },
+    });
+    assert.deepEqual(replies, ["你在当前机器人应用下的 open_id：ou_current"]);
+    assert.equal(
+      store.db.prepare("SELECT count(*) AS n FROM feishu_group_approvals").get()
+        ?.n,
+      0,
+    );
+  } finally {
+    store.db.close();
+  }
+});
+
+test("only allowlisted users get private answers; approver status does not grant access", async () => {
+  const store = new SqliteStore();
+  const replies: string[] = [];
+  try {
+    const chat = createChatHandler(
+      {
+        complete: async (messages) => ({
+          role: "assistant",
+          content: messages
+            .filter((m) => m.role === "user")
+            .map((m) => m.content)
+            .join("/"),
+        }),
+      },
+      [],
+      {},
+      new TaskManager(undefined, [], undefined, store),
+      undefined,
+      { businesses: new Map([["forum", business]]) },
+    );
+    const inbox = feishuInbox(
+      store,
+      "app",
+      "forum",
+      chat,
+      async (_id, text) => {
+        replies.push(text);
+      },
+      5000,
+      [],
+      () => undefined,
+      { approver: "owner", allowedUserIds: ["guest"] },
+    );
+    for (const [id, user, text] of [
+      ["1", "guest", "你好"],
+      ["2", "guest", "继续"],
+      ["3", "owner", "是什么"],
+    ]) {
+      const e = event(id, text);
+      const dm = {
+        ...e,
+        sender: { ...e.sender, sender_id: { open_id: user } },
+        message: {
+          ...e.message,
+          chat_id: "dm-" + user,
+          chat_type: "p2p",
+          mentions: [],
+          content: JSON.stringify({ text }),
+        },
+      };
+      inbox.receive(dm);
+      inbox.receive(dm);
+    }
+    await inbox.drain();
+    assert.equal(replies.length, 3);
+    assert.deepEqual(replies.slice(0, 2), ["你好", "你好/继续"]);
+    assert.match(replies[2], /open_id：owner/);
+    assert.match(replies[2], /configs\/local\.yaml/);
+    assert.match(replies[2], /application\.feishu\.allowedUserIds/);
+    assert.equal(store.db.prepare("SELECT count(*) n FROM turns").get()?.n, 2);
   } finally {
     store.db.close();
   }

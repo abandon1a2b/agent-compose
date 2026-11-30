@@ -3,7 +3,7 @@ import {
   streamAnswer,
   type CardTransport,
 } from "./feishu-cards.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   Client,
   EventDispatcher,
@@ -54,6 +54,7 @@ export function feishuInbox(
   allowedGroupIds: readonly string[],
   botOpenId: () => string | undefined,
   options: {
+    allowedUserIds?: readonly string[];
     cards?: CardTransport;
     approver?: string;
     notify?: (approver: string, text: string, uuid: string) => Promise<void>;
@@ -87,6 +88,8 @@ export function feishuInbox(
     db.exec("ALTER TABLE feishu_messages ADD COLUMN mentioned_group TEXT");
   for (const [column, definition] of [
     ["card_id", "TEXT"],
+    ["private_sender", "TEXT"],
+    ["private_message", "INTEGER NOT NULL DEFAULT 0"],
     ["text_only", "INTEGER NOT NULL DEFAULT 0"],
     ["fixed_reply", "INTEGER NOT NULL DEFAULT 0"],
     ["card_sent", "INTEGER DEFAULT 0"],
@@ -112,15 +115,26 @@ export function feishuInbox(
       !message.message_id
     )
       return;
-    if (
-      message.chat_type === "p2p" &&
-      options.approver &&
-      sender.sender_id?.open_id === options.approver
-    ) {
-      const match = /^(批准|拒绝)\s+([0-9a-f-]{36})$/u.exec(
-        String(JSON.parse(message.content)?.text ?? "").trim(),
+    const privateMessage = message.chat_type === "p2p";
+    if (!privateMessage && message.chat_type !== "group") return;
+    let text = JSON.parse(message.content)?.text;
+    if (typeof text !== "string") return;
+    text = text.trim();
+    if (privateMessage && text === "/whoami" && sender.sender_id?.open_id) {
+      const uuid = createHash("sha256")
+        .update(JSON.stringify([appId, tenant, message.message_id]))
+        .digest("hex")
+        .slice(0, 32);
+      return reply(
+        message.message_id,
+        `你在当前机器人应用下的 open_id：${sender.sender_id.open_id}`,
+        uuid,
       );
-      if (match)
+    }
+    const match =
+      privateMessage && /^(批准|拒绝)\s+([0-9a-f-]{36})$/u.exec(text);
+    if (match) {
+      if (options.approver && sender.sender_id?.open_id === options.approver)
         db.prepare(
           "UPDATE feishu_group_approvals SET state=? WHERE app=? AND business=? AND tenant=? AND token=? AND state='pending'",
         ).run(
@@ -132,13 +146,26 @@ export function feishuInbox(
         );
       return;
     }
-    if (message.chat_type !== "group") return;
-    const openId = botOpenId();
-    if (!openId) return;
-    const mentions = message.mentions?.filter((m) => m.id.open_id === openId);
-    if (!mentions?.length) return;
+    const privateSender = privateMessage
+      ? sender.sender_id?.open_id
+      : undefined;
     let statusReply: string | undefined;
-    if (!allowedGroupIds.includes(message.chat_id)) {
+    if (
+      privateMessage &&
+      (!privateSender || !options.allowedUserIds?.includes(privateSender))
+    ) {
+      statusReply = privateSender
+        ? `你好！你的私聊问答尚未开通。请把下面的用户 ID 发给机器人管理员。\n你的 open_id：${privateSender}\n管理员请在 configs/local.yaml 的 application.feishu.allowedUserIds 列表中添加此 ID。配置生效后，再发一条消息即可提问。`
+        : "你好！暂时无法从这条私信识别你的用户 ID，请联系机器人管理员检查飞书消息事件配置。";
+    }
+    if (!privateMessage) {
+      const openId = botOpenId();
+      if (!openId) return;
+      const mentions = message.mentions?.filter((m) => m.id.open_id === openId);
+      if (!mentions?.length) return;
+      for (const m of mentions) text = text.replaceAll(m.key, "").trim();
+    }
+    if (!privateMessage && !allowedGroupIds.includes(message.chat_id)) {
       if (options.approver)
         db.prepare(
           "INSERT INTO feishu_group_approvals(app,business,tenant,chat,token) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
@@ -157,13 +184,13 @@ export function feishuInbox(
             : options.approver
               ? "本群正在等待管理员授权。批准后，请再次 @ 我提问。"
               : "本群尚未开通问答，请联系管理员授权。";
+        statusReply += `\n当前群的 chat_id：${message.chat_id}\n如需手动开通，请管理员在 configs/local.yaml 的 application.feishu.allowedGroupIds 列表中添加此 ID。配置生效后，再 @ 我即可提问。`;
       }
     }
-    let text = JSON.parse(message.content)?.text;
-    if (typeof text === "string")
-      for (const m of mentions) text = text.replaceAll(m.key, "").trim();
-    if (!statusReply && (typeof text !== "string" || !text.trim()))
-      statusReply = "我在。请 @ 我并写下你的问题。";
+    if (!text && !statusReply)
+      statusReply = privateMessage
+        ? "我在。请写下你的问题。"
+        : "我在。请 @ 我并写下你的问题。";
     store.transaction(() => {
       if (
         db
@@ -193,7 +220,7 @@ export function feishuInbox(
         );
       }
       db.prepare(
-        "INSERT INTO feishu_messages(app,tenant,message_id,session_id,text,reply_uuid,mentioned_group,answer,fixed_reply) VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO feishu_messages(app,tenant,message_id,session_id,text,reply_uuid,mentioned_group,answer,fixed_reply,private_message,private_sender) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
       ).run(
         appId,
         tenant,
@@ -201,18 +228,21 @@ export function feishuInbox(
         sessionId,
         statusReply ? "" : text,
         randomUUID(),
-        message.chat_id,
+        privateMessage ? null : message.chat_id,
         statusReply ?? null,
         statusReply ? 1 : 0,
+        privateMessage ? 1 : 0,
+        privateSender ?? null,
       );
     });
   }
   let running = false;
+  let recipientInvalid = false;
   async function drain() {
     if (running) return;
     running = true;
     try {
-      if (options.approver && options.notify) {
+      if (options.approver && options.notify && !recipientInvalid) {
         const request = db
           .prepare(
             "SELECT * FROM feishu_group_approvals WHERE app=? AND business=? AND state='pending' AND notified<=? ORDER BY rowid LIMIT 1",
@@ -232,8 +262,20 @@ export function feishuInbox(
             db.prepare(
               "UPDATE feishu_group_approvals SET notified=? WHERE token=?",
             ).run(Number.MAX_SAFE_INTEGER, token);
-          } catch {
-            console.error("飞书审批通知发送失败，将重试");
+          } catch (error) {
+            const failure = error as {
+              code?: unknown;
+              response?: { data?: { code?: unknown } };
+            } | null;
+            if (
+              Number(failure?.response?.data?.code ?? failure?.code) ===
+              99992361
+            ) {
+              recipientInvalid = true;
+              console.error(
+                "飞书审批人 open_id 属于其他应用。请私聊当前机器人发送 /whoami，更新 .env 的 FEISHU_APPROVER_OPEN_ID 后重启。待审批申请已保留。",
+              );
+            } else console.error("飞书审批通知发送失败，将重试");
           }
         }
       }
@@ -241,13 +283,14 @@ export function feishuInbox(
         const row = db
           .prepare(
             `SELECT m.* FROM feishu_messages m JOIN feishu_chats c ON c.session_id=m.session_id
-          WHERE m.app=? AND c.business=? AND (m.fixed_reply=1 OR m.mentioned_group IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM feishu_group_approvals g WHERE g.app=m.app AND g.tenant=m.tenant AND g.business=c.business AND g.chat=m.mentioned_group AND g.state='approved')) AND m.sent=0 AND m.attempts<5 AND m.retry_at<=?
-          AND NOT EXISTS (SELECT 1 FROM feishu_messages older WHERE older.session_id=m.session_id AND older.mentioned_group=m.mentioned_group AND older.fixed_reply=m.fixed_reply AND older.id<m.id AND older.sent=0 AND older.attempts<5)
+          WHERE m.app=? AND c.business=? AND (m.fixed_reply=1 OR (m.private_message=1 AND m.private_sender IN (SELECT value FROM json_each(?))) OR (m.private_message=0 AND (m.mentioned_group IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM feishu_group_approvals g WHERE g.app=m.app AND g.tenant=m.tenant AND g.business=c.business AND g.chat=m.mentioned_group AND g.state='approved')))) AND m.sent=0 AND m.attempts<5 AND m.retry_at<=?
+          AND NOT EXISTS (SELECT 1 FROM feishu_messages older WHERE older.session_id=m.session_id AND older.private_sender IS m.private_sender AND older.mentioned_group IS m.mentioned_group AND older.fixed_reply=m.fixed_reply AND older.id<m.id AND older.sent=0 AND older.attempts<5)
           ORDER BY m.id LIMIT 1`,
           )
           .get(
             appId,
             businessId,
+            JSON.stringify(options.allowedUserIds ?? []),
             JSON.stringify(allowedGroupIds),
             Date.now(),
           ) as Pending | undefined;
@@ -334,6 +377,7 @@ export function startFeishu(
   chat: ChatHandler,
   timeoutMs: number,
   allowedGroupIds: readonly string[] = [],
+  allowedUserIds: readonly string[] = [],
 ) {
   const appId = process.env.FEISHU_APP_ID?.trim(),
     appSecret = process.env.FEISHU_APP_SECRET?.trim();
@@ -376,6 +420,7 @@ export function startFeishu(
     allowedGroupIds,
     () => openId,
     {
+      allowedUserIds,
       cards: feishuCards(client),
       approver: process.env.FEISHU_APPROVER_OPEN_ID?.trim(),
       async notify(approver, text, uuid) {
@@ -388,7 +433,8 @@ export function startFeishu(
             uuid,
           },
         });
-        if (r.code !== 0) throw Error("审批通知发送失败");
+        if (r.code !== 0)
+          throw Object.assign(Error("审批通知发送失败"), { code: r.code });
       },
     },
   );
@@ -405,7 +451,7 @@ export function startFeishu(
     "im.message.receive_v1": async (event) => {
       if (event.message.chat_type === "group" && !openId)
         await resolveIdentity();
-      inbox.receive(event);
+      await inbox.receive(event);
     },
   });
   void ws

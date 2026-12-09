@@ -48,13 +48,25 @@ export function createChatHandler(
     active.add(id);
     try {
       const taskTurn = tasks.forTurn(id);
+      let turnInput = input;
       if (formReply?.task) {
         const current = taskTurn.tasks.forSession(id);
         if (current?.id !== formReply.task.id || current.version !== formReply.task.version ||
             !["collecting", "awaiting_confirmation", "ready", "failed"].includes(current.status))
           throw new HttpError(409, "表单对应的草稿已变化，请在对话中请求新的表单", "stale_interaction");
+        if (formReply.task.patch && Object.keys(formReply.task.patch).length) {
+          const saved = taskTurn.tasks.applyFormPatch(current, formReply.task.patch);
+          turnInput = {
+            ...input,
+            message: JSON.stringify({
+              ...JSON.parse(message),
+              draftVersion: saved.task.version,
+              savedDraftPatch: saved.values,
+            }),
+          };
+        }
       }
-      const prepared = prepare(id, input, taskTurn.tasks);
+      const prepared = prepare(id, turnInput, taskTurn.tasks);
       const conversation = previous && (previous.taskId ?? undefined) === prepared.taskId
         ? previous.context
         : { messages: [] };

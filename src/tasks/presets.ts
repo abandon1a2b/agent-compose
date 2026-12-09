@@ -9,6 +9,7 @@ export type Field = {
   min?: number;
   max?: number;
   maxItems?: number;
+  optionsKey?: string;
 };
 export type Preset = string;
 export type TaskDefinition = {
@@ -29,17 +30,16 @@ export function createPresetRegistry(presets: readonly TaskDefinition[]) {
     if (!p) throw new HttpError(400, "未知任务预设");
     return p;
   }
-  function missingFields(draft: Draft, id: Preset) {
+  function missingDefinitions(draft: Draft, id: Preset) {
     return getPreset(id)
       .fields.filter(
         (f) =>
           f.required &&
-          (draft[f.name] === undefined ||
+          (!Object.hasOwn(draft, f.name) || draft[f.name] === undefined ||
             draft[f.name] === "" ||
             (Array.isArray(draft[f.name]) &&
               !(draft[f.name] as string[]).length)),
-      )
-      .map((f) => f.label);
+      );
   }
   function parsePatch(value: unknown, id: Preset): Draft {
     if (!value || typeof value !== "object" || Array.isArray(value))
@@ -103,7 +103,8 @@ export function createPresetRegistry(presets: readonly TaskDefinition[]) {
     definitions: presets,
     isPreset,
     getPreset,
-    missingFields,
+    missingFields: (draft: Draft, id: Preset) => missingDefinitions(draft, id).map((f) => f.label),
+    missingDefinitions,
     parsePatch,
     fieldSchemas,
   };

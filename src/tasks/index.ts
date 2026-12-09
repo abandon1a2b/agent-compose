@@ -52,6 +52,7 @@ export class TaskManager {
   private executor: TaskExecutor;
   private registry: ReturnType<typeof createPresetRegistry>;
   private state: TaskState;
+  private formPatch?: { taskId: string; values: Draft };
   private presetVersions = new Map<Preset, string>();
   private policy: {
     switching: boolean;
@@ -90,6 +91,7 @@ export class TaskManager {
       const fields = [...d.fields].sort((a, b) => a.name.localeCompare(b.name)).map((field) => [
         field.name, field.kind, field.required ?? false,
         field.maxLength, field.min, field.max, field.maxItems,
+        ...(field.optionsKey ? [field.optionsKey] : []),
       ]);
       this.presetVersions.set(d.id, createHash("sha256").update(JSON.stringify([
         "task-preset-v1", d.id, d.executor, executor.protocolVersion, this.requiresConfirmation(d.id), fields,
@@ -259,6 +261,20 @@ export class TaskManager {
     if (!row) throw new HttpError(404, "任务不存在");
     return this.restore(row.data);
   }
+  missingUserFields(task: Task) {
+    return this.registry.missingDefinitions(task.draft, task.preset)
+      .filter((field) => field.draftBy !== "assistant");
+  }
+  applyFormPatch(task: Task, patch: Record<string, unknown>) {
+    if (this.state === this.store) throw new Error("表单草稿只能写入本轮任务快照");
+    const allowed = new Set(this.missingUserFields(task).map(({ name }) => name));
+    if (Object.keys(patch).some((name) => !allowed.has(name)))
+      throw new HttpError(409, "表单字段与当前待补项不匹配", "stale_interaction");
+    const updated = this.update(task.id, task.sessionId, task.version, patch);
+    const values = Object.fromEntries(Object.keys(patch).map((name) => [name, updated.draft[name]]));
+    this.formPatch = { taskId: task.id, values };
+    return { task: updated, values };
+  }
   update(id: string, sessionId: string, version: number, patch: unknown) {
     return this.state.transaction(() => {
       const task = this.get(id, sessionId);
@@ -266,7 +282,17 @@ export class TaskManager {
         throw new HttpError(409, "草稿版本已变更，请刷新预览");
       if (!["collecting", "awaiting_confirmation", "ready", "failed"].includes(task.status))
         throw new HttpError(409, "当前任务不能修改");
-      task.draft = { ...task.draft, ...this.registry.parsePatch(patch, task.preset) };
+      const changes = this.registry.parsePatch(patch, task.preset);
+      if (this.formPatch?.taskId === id) {
+        for (const [name, value] of Object.entries(this.formPatch.values)) {
+          if (!Object.hasOwn(changes, name)) continue;
+          if (JSON.stringify(changes[name]) !== JSON.stringify(value))
+            throw new HttpError(409, "保留本次表单已保存的字段");
+          delete changes[name];
+        }
+        if (!Object.keys(changes).length) return task;
+      }
+      task.draft = { ...task.draft, ...changes };
       task.version++;
       task.missing = this.registry.missingFields(task.draft, task.preset);
       task.status = task.missing.length
@@ -372,7 +398,7 @@ export class TaskManager {
     const fields = preset.fields
       .map(
         (field) =>
-          field.label +
+          field.name + "（" + field.label + "）" +
           (field.draftBy === "assistant"
             ? "（AI 起草）"
             : "（依用户提供的信息填写）"),

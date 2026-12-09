@@ -52,7 +52,7 @@ For either list, pass the page's `nextBefore` as `before` to fetch older records
 The model calls `render_interaction` with one of:
 
 - `question`: a title and up to four choices.
-- `form`: a title and up to six typed fields.
+- `form`: a title and up to six typed fields for a generic form. For a task form, omit `fields` or pass `fieldIds`.
 - `confirmation`: a title; the server binds the real task, actor and revision.
 
 The renderer accepts a bounded component vocabulary, not executable HTML or arbitrary action URLs.
@@ -71,6 +71,10 @@ Content-Type: application/json
 The server validates against its stored definition and continues the same conversation with a structured user message. Invalid fields return `fieldErrors`; invalid JSON or session references are rejected. Repeated submissions with the same normalized answer reuse the result. A stale task revision requires a new form.
 
 ### Dynamic form options
+
+With `runtime.interaction.formsRequireTask: true`, forms require an active task and the server builds the fields from its missing required inputs assigned to the user. If that set exceeds `maxFormFields`, use text to ask for the details. Existing values and assistant-drafted fields stay out of task forms. A task text or textarea field can declare an `optionsKey` to render as a select with server-provided options.
+
+A task form saves its validated values in the same SQLite transaction as the continuation. The model receives the new `draftVersion` and the `savedDraftPatch` already applied to the draft. The submitted values remain protected from changes by the model during that turn. Generic forms created with `fields` pass their values to the model for interpretation.
 
 A `select` or `multiselect` field may use `optionsKey` in place of the static `options` array. The key must be registered on the same `Interactions` instance used by the chat handler and HTTP server.
 

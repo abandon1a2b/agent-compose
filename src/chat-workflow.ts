@@ -33,7 +33,7 @@ export function createChatWorkflow(
     const cards: Card[] = [];
     const phase = (current: Task | undefined, afterHandoff = false): TurnPhase => {
       const routing = tasks.routingTools(sessionId);
-      const systemPrompt = basePrompt + "\n" + interactions.instructions() +
+      const systemPrompt = basePrompt + "\n" + interactions.instructions(!!current) +
         (current ? "\n" + tasks.instructions(current) : "") +
         (routing.length
           ? "\n用户明确要求新任务或切换时用start_task；不明确时补问，不把旧草稿事实复制到新任务。暂停任务索引：" +

@@ -11,7 +11,7 @@ import {
 import type { ChatHandler, ChatOutput, ChatEvent } from "./types.ts";
 import { randomUUID } from "node:crypto";
 import { HttpError, type Tool } from "./types.ts";
-import type { TaskManager } from "./tasks/index.ts";
+import type { Task, TaskManager } from "./tasks/index.ts";
 export type Card = {
   id: string;
   kind: "question" | "confirmation" | "form";
@@ -22,22 +22,28 @@ export type Card = {
   values?: Record<string, unknown>;
   taskId?: string;
   version?: number;
+  taskForm?: true;
   snapshot?: unknown;
   result?: import("./tasks/index.ts").Task["result"];
   executionStatus?: "executing" | "execution_unknown";
   status: "pending" | "completed";
 };
-function interactionRules(policy: {
+type InteractionPolicy = {
   allowedKinds: string[];
   maxFormFields: number;
-}) {
+  formsRequireTask?: boolean;
+};
+function interactionRules(policy: InteractionPolicy) {
   const rules = [
     "交互由模型调用render_interaction生成。不得生成HTML、脚本、URL动作或假按钮，不编造事实默认值；用户提交信息不是执行授权。",
   ];
   if (policy.allowedKinds.includes("form"))
     rules.push(
-      `需要用户提供事实型信息时使用form，生成空输入框。fields支持text、textarea、number、select、multiselect，每次1–${policy.maxFormFields}项。表单回复以结构化form_reply传入，通过业务工具更新草稿。`,
+      `先从对话和附件提取已知信息，起草能处理的字段并写入草稿，再按最新 missing 决定。任务仅剩少量适合填写的用户必填项（不超过 ${policy.maxFormFields} 项）时才出表单，缺项较多或不适合控件时用文字引导。任务表单可省略 fields，或者用 fieldIds 指定待补字段，由服务端生成控件和选项。`,
+      "form_reply 的 savedDraftPatch 已写入草稿，保留这些值，勿重复写入。需要更新其余字段时，用回传的 draftVersion 或最新工具返回的版本。",
     );
+  if (policy.allowedKinds.includes("form") && !policy.formsRequireTask)
+    rules.push(`通用表单通过 fields 定义空控件，支持 text、textarea、number、select、multiselect，每次 1–${policy.maxFormFields} 项。选项由 provider 提供时只传 optionsKey，静态选项限 1–8 个，候选较多时改用文字收集。`);
   if (policy.allowedKinds.includes("question"))
     rules.push(
       "question卡片用于选择或开放问题，最多4个建议选项，不能把猜测的事实当作答案。",
@@ -54,10 +60,10 @@ export const INTERACTION_RULES = interactionRules({
   maxFormFields: 6,
 });
 export class Interactions {
-  private policy: { allowedKinds: string[]; maxFormFields: number };
+  private policy: InteractionPolicy;
   private providers: Map<string, FormOptionProvider>;
   constructor(
-    policy = {
+    policy: InteractionPolicy = {
       allowedKinds: ["question", "form", "confirmation"],
       maxFormFields: 6,
     },
@@ -73,10 +79,43 @@ export class Interactions {
         throw new Error(`表单选项提供器无效：${key}`);
     }
   }
-  instructions() {
-    return this.policy.allowedKinds.length
-      ? interactionRules(this.policy)
-      : "";
+  private availableKinds(hasTask?: boolean) {
+    return hasTask === false && this.policy.formsRequireTask
+      ? this.policy.allowedKinds.filter((kind) => kind !== "form")
+      : this.policy.allowedKinds;
+  }
+  instructions(hasTask?: boolean) {
+    const allowedKinds = this.availableKinds(hasTask);
+    if (allowedKinds.length) return interactionRules({ ...this.policy, allowedKinds });
+    return this.policy.allowedKinds.length ? "当前没有可用的交互卡，请用文字回复。" : "";
+  }
+  private taskFormFields(task: Task, tasks: TaskManager, fieldIds: unknown) {
+    const missing = tasks.missingUserFields(task);
+    if (missing.length > this.policy.maxFormFields)
+      throw new Error("待补必填项超过表单上限，请先用文字引导");
+    const fields: FormField[] = [];
+    for (const field of missing) {
+      if (field.kind === "url-list" || field.label.length > 80 ||
+          (field.optionsKey && !this.providers.has(field.optionsKey))) continue;
+      fields.push({
+        id: field.name,
+        type: field.optionsKey ? "select" : field.kind,
+        label: field.label,
+        required: true,
+        ...(field.kind === "number"
+          ? { min: field.min, max: field.max }
+          : { maxLength: Math.min(field.maxLength ?? 200, 4000), optionsKey: field.optionsKey }),
+      });
+    }
+    if (fieldIds === undefined) {
+      if (!fields.length) throw new Error("当前草稿没有适合填写的必填项，请用文字引导");
+      return parseFields(fields);
+    }
+    if (!Array.isArray(fieldIds) || !fieldIds.length || fieldIds.length > this.policy.maxFormFields)
+      throw new Error("fieldIds 必须包含有效的待补字段");
+    const selected = fieldIds.map((id) => fields.find((field) => field.id === id));
+    if (selected.some((field) => !field)) throw new Error("表单仅接受当前可填写的待补必填项");
+    return parseFields(selected);
   }
   private cards = new Map<string, { sessionId: string; card: Card }>();
   tools(
@@ -85,7 +124,8 @@ export class Interactions {
     onCard: (card: Card) => void,
     options: { persistWithTurn?: boolean } = {},
   ): Tool[] {
-    if (!this.policy.allowedKinds.length) return [];
+    const allowedKinds = this.availableKinds(this.policy.formsRequireTask ? !!tasks.forSession(sessionId) : undefined);
+    if (!allowedKinds.length) return [];
     const { optionsKey, ...staticFields } = formFieldSchema.properties;
     const fieldSchema = {
       ...formFieldSchema,
@@ -104,16 +144,22 @@ export class Interactions {
         name: "render_interaction",
         control: "await_user",
         description:
-          "按交互协议生成补问或确认卡片。确认卡片自动绑定服务端最新草稿快照。",
+          "按交互协议生成补问、表单或确认卡片。任务表单和确认卡片绑定最新草稿。",
         parameters: {
           type: "object",
           properties: {
             kind: {
               type: "string",
-              enum: this.policy.allowedKinds,
+              enum: allowedKinds,
             },
             title: { type: "string" },
-            fields: { type: "array", items: fieldSchema },
+            ...(this.policy.formsRequireTask ? {} : { fields: { type: "array", items: fieldSchema } }),
+            ...(allowedKinds.includes("form") ? {
+              fieldIds: {
+                type: "array", items: { type: "string" }, minItems: 1, maxItems: this.policy.maxFormFields,
+                uniqueItems: true, description: "任务表单的待补字段 ID，省略则使用所有可填写的待补必填项。",
+              },
+            } : {}),
             submitLabel: { type: "string" },
             options: { type: "array", items: { type: "string" } },
           },
@@ -124,13 +170,14 @@ export class Interactions {
           const i = input as any;
           if (
             !i ||
-            !this.policy.allowedKinds.includes(i.kind) ||
+            !allowedKinds.includes(i.kind) ||
             typeof i.title !== "string" ||
             !i.title.trim() ||
             i.title.length > 300 ||
+            (i.kind !== "form" && i.fieldIds !== undefined) ||
             Object.keys(i).some(
               (k) =>
-                !["kind", "title", "options", "fields", "submitLabel"].includes(
+                !["kind", "title", "options", "fields", "fieldIds", "submitLabel"].includes(
                   k,
                 ),
             )
@@ -153,7 +200,15 @@ export class Interactions {
           };
           if (i.kind === "question") card.options = i.options ?? [];
           else if (i.kind === "form") {
-            card.fields = parseFields(i.fields);
+            const task = tasks.forSession(sessionId);
+            if (this.policy.formsRequireTask || i.fieldIds !== undefined || (task && i.fields === undefined)) {
+              if (!task) throw new Error("请先进入任务，再生成任务表单");
+              if (i.fields !== undefined) throw new Error("任务表单由服务端绑定，请省略 fields");
+              card.fields = this.taskFormFields(task, tasks, i.fieldIds);
+              card.taskForm = true;
+            } else {
+              card.fields = parseFields(i.fields);
+            }
             if (card.fields.length > this.policy.maxFormFields)
               throw new Error("字段数量超过交互配置上限");
             if (card.fields.some(({ optionsKey }) => optionsKey && !this.providers.has(optionsKey)))
@@ -166,7 +221,6 @@ export class Interactions {
             )
               throw new Error("提交按钮文案错误");
             card.submitLabel = i.submitLabel ?? "提交信息";
-            const task = tasks.forSession(sessionId);
             if (task) {
               if (
                 ![
@@ -230,10 +284,13 @@ export class Interactions {
     }
   }
   async formOptions(id: string, sessionId: string, fieldId: string, tasks: TaskManager, signal: AbortSignal) {
-    const record = tasks.store.card(sessionId, id);
-    const field = record?.card.kind === "form" && record.card.fields?.find(({ id }) => id === fieldId);
+    const card = tasks.store.card(sessionId, id)?.card;
+    const field = card?.kind === "form" && card.fields?.find(({ id }) => id === fieldId);
     if (!field || !field.optionsKey) throw new HttpError(404, "表单选项不存在");
-    return this.loadOptions(field.optionsKey, sessionId, signal);
+    if (card.taskForm) this.assertFormCurrent(card, sessionId, tasks);
+    const options = await this.loadOptions(field.optionsKey, sessionId, signal);
+    if (card.taskForm) this.assertFormCurrent(card, sessionId, tasks);
+    return options.filter(({ value }) => value.length <= (field.maxLength ?? 120));
   }
   private assertFormCurrent(card: Card, sessionId: string, tasks: TaskManager) {
     if (!card.taskId) return;
@@ -247,6 +304,13 @@ export class Interactions {
         "表单对应的草稿已变化，请在对话中请求新的表单",
         "stale_interaction",
       );
+    if (card.taskForm) {
+      const missing = tasks.missingUserFields(task);
+      if (card.fields?.some((field) => !missing.some((definition) =>
+        definition.name === field.id && definition.optionsKey === field.optionsKey))) {
+        throw new HttpError(409, "表单字段已变更，请在对话中请求新的表单", "stale_interaction");
+      }
+    }
   }
   async reply(
     id: string,
@@ -296,6 +360,7 @@ export class Interactions {
       interactionId: id,
       fields: card.fields!.map(({ id, label, type }) => ({ id, label, type })),
       values,
+      draftVersion: card.version,
     });
     const promise = Promise.resolve().then(async () => {
       const fields = card.fields!.filter((field) => field.optionsKey && Object.hasOwn(values, field.id));
@@ -317,7 +382,13 @@ export class Interactions {
         {
           sessionId, message, formReply: {
             id, fingerprint,
-            ...(card.taskId && card.version !== undefined ? { task: { id: card.taskId, version: card.version } } : {}),
+            ...(card.taskId && card.version !== undefined ? {
+              task: {
+                id: card.taskId,
+                version: card.version,
+                patch: card.taskForm ? values : undefined,
+              },
+            } : {}),
           },
         },
         signal,

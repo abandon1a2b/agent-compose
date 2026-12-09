@@ -6,6 +6,7 @@ import {
   type CompressionPolicy,
 } from "../compression.ts";
 import type { TaskDefinition } from "../tasks/presets.ts";
+import { optionKeyPattern } from "../form-interaction.ts";
 export type RuntimeConfig = {
   schemaVersion: 1;
   maxModelSteps: number;
@@ -14,6 +15,7 @@ export type RuntimeConfig = {
     stopOnAwaitingUser: boolean;
     allowedKinds: string[];
     maxFormFields: number;
+    formsRequireTask?: boolean;
   };
   compression: CompressionPolicy;
 };
@@ -83,11 +85,12 @@ export function validateConfig(
   integer(runtime.requestTimeoutMs, 1000, 300000, "requestTimeoutMs");
   keys(
     runtime.interaction,
-    ["stopOnAwaitingUser", "allowedKinds", "maxFormFields"],
+    ["stopOnAwaitingUser", "allowedKinds", "maxFormFields", "formsRequireTask"],
     "interaction",
   );
   if (
     typeof runtime.interaction.stopOnAwaitingUser !== "boolean" ||
+    (runtime.interaction.formsRequireTask !== undefined && typeof runtime.interaction.formsRequireTask !== "boolean") ||
     !Array.isArray(runtime.interaction.allowedKinds) ||
     runtime.interaction.allowedKinds.some(
       (k: any) => !["question", "form", "confirmation"].includes(k),
@@ -242,6 +245,7 @@ export function validateConfig(
           "min",
           "max",
           "maxItems",
+          "optionsKey",
         ],
         "field",
       );
@@ -263,6 +267,9 @@ export function validateConfig(
       if (f.maxLength !== undefined)
         integer(f.maxLength, 1, 12000, "maxLength");
       if (f.maxItems !== undefined) integer(f.maxItems, 1, 20, "maxItems");
+      if (f.optionsKey !== undefined &&
+          (!["text", "textarea"].includes(f.kind) || typeof f.optionsKey !== "string" || !optionKeyPattern.test(f.optionsKey)))
+        throw new Error("任务字段 optionsKey 无效");
       for (const k of ["min", "max"])
         if (
           f[k] !== undefined &&

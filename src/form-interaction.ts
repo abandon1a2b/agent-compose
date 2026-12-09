@@ -87,7 +87,7 @@ export function parseFields(value: unknown): FormField[] {
       throw new Error("数字范围不合法");
     if (
       f.maxLength !== undefined &&
-      (!["text", "textarea"].includes(f.type) ||
+      (!["text", "textarea", "select"].includes(f.type) ||
         !Number.isInteger(f.maxLength) ||
         f.maxLength < 1 ||
         f.maxLength > 4000)

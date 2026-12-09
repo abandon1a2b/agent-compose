@@ -3,6 +3,7 @@ import { presets } from "./fixtures/presets.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskManager, type TaskExecutor } from "../src/tasks/index.ts";
+import { TaskExecutionRejected } from "../src/tasks/executor.ts";
 import { createToolExecutor } from "../src/tool-executor.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { mockModel } from "../src/mock-model.ts";
@@ -98,7 +99,7 @@ test("failed execution retries the same idempotency key", async () => {
     {
       async execute(_p, _d, _s, key) {
         keys.push(key);
-        if (keys.length === 1) throw new Error("test");
+        if (keys.length === 1) throw new TaskExecutionRejected("test");
         return { mock: true, executionId: "mock-id", message: "ok" };
       },
     },

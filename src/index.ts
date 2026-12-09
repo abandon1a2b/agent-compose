@@ -4,6 +4,7 @@ export { runTurn, type TurnOptions, type TurnPhase } from "./turn.ts";
 export type { Conversation, CompressionPolicy } from "./compression.ts";
 export { createHttpServer } from "./server.ts";
 export { TaskManager } from "./tasks/index.ts";
+export { TaskExecutionRejected } from "./tasks/executor.ts";
 export { Interactions } from "./interactions.ts";
 export type { FormOption, FormOptionProvider } from "./form-interaction.ts";
 export { createDeepSeekModel, loadModel } from "./model.ts";

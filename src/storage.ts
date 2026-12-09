@@ -11,6 +11,8 @@ function visibleMessage(content: string, hasImages: boolean) {
   return suffix < 0 ? content : content.slice(0, suffix);
 }
 
+export type TaskRow = { id: string; data: string; is_current: number };
+
 export class SqliteStore {
   readonly db: DatabaseSync;
   constructor(path = ":memory:") {
@@ -112,9 +114,11 @@ export class SqliteStore {
     output: ChatOutput,
     form?: { id: string; fingerprint: string },
     requestId?: string,
+    saveTasks?: () => void,
   ) {
     this.transaction(() => {
       this.ensureSession(id);
+      saveTasks?.();
       const end = output.task?.id ?? null;
       const changed = this.db
         .prepare(
@@ -227,6 +231,12 @@ export class SqliteStore {
         card.status = "completed";
         card.result = task.result;
       }
+      if (task && task.version === card.version) {
+        if (task.status === "executing" || task.status === "execution_unknown")
+          card.executionStatus = task.status;
+        if (task.status === "failed" && task.requiresConfirmation && task.presetVersion === undefined)
+          card.executionStatus = "execution_unknown";
+      }
     }
     return { turns, nextBefore: rows.length > limit ? turns[0].seq : null };
   }
@@ -256,5 +266,18 @@ export class SqliteStore {
     this.db
       .prepare("UPDATE tasks SET data=? WHERE id=?")
       .run(JSON.stringify(task), task.id);
+  }
+  taskRows(sessionId: string): TaskRow[] {
+    return this.db.prepare("SELECT id,data,is_current FROM tasks WHERE session_id=? ORDER BY rowid")
+      .all(sessionId) as TaskRow[];
+  }
+  insertTask(task: Task) {
+    this.ensureSession(task.sessionId);
+    this.db.prepare("INSERT INTO tasks(id,session_id,data) VALUES (?,?,?)")
+      .run(task.id, task.sessionId, JSON.stringify(task));
+  }
+  setCurrentTask(sessionId: string, id?: string) {
+    this.db.prepare("UPDATE tasks SET is_current=0 WHERE session_id=? AND is_current=1").run(sessionId);
+    if (id) this.db.prepare("UPDATE tasks SET is_current=1 WHERE session_id=? AND id=?").run(sessionId, id);
   }
 }

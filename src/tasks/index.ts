@@ -1,3 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
+import { SqliteStore } from "../storage.ts";
+import { HttpError, type Tool } from "../types.ts";
+import { TaskExecutionRejected } from "./executor.ts";
 import type {
   TaskExecutor,
   ExecutionResult,
@@ -8,14 +12,13 @@ export type {
   ExecutionResult,
   ExecutionTarget,
 } from "./executor.ts";
-import { randomUUID } from "node:crypto";
-import { HttpError, type Tool } from "../types.ts";
 import {
   createPresetRegistry,
   type TaskDefinition,
   type Preset,
   type Draft,
 } from "./presets.ts";
+import { snapshotTasks, type TaskState } from "./state.ts";
 export type { Preset, Draft } from "./presets.ts";
 export type Task = {
   id: string;
@@ -24,6 +27,7 @@ export type Task = {
   subject: { id: string; name: string };
   version: number;
   configVersion: string;
+  presetVersion?: string;
   draft: Draft;
   missing: string[];
   status:
@@ -33,6 +37,7 @@ export type Task = {
     | "executing"
     | "succeeded"
     | "failed"
+    | "execution_unknown"
     | "cancelled"
     | "paused"
     | "ready";
@@ -41,12 +46,13 @@ export type Task = {
   result?: ExecutionResult;
   error?: string;
 };
-import { SqliteStore } from "../storage.ts";
 export class TaskManager {
   readonly store: SqliteStore;
   private inFlight = new Map<string, Promise<Task>>();
   private executor: TaskExecutor;
   private registry: ReturnType<typeof createPresetRegistry>;
+  private state: TaskState;
+  private presetVersions = new Map<Preset, string>();
   private policy: {
     switching: boolean;
     configVersion: string;
@@ -68,36 +74,82 @@ export class TaskManager {
       subject?: Task["subject"];
     } = { switching: false, configVersion: "unversioned" },
     store = new SqliteStore(),
+    state?: TaskState,
   ) {
     this.store = store;
+    this.state = state ?? store;
     this.registry = createPresetRegistry(structuredClone(definitions));
     this.policy = policy;
     this.executor = executor;
-    for (const d of definitions)
+    for (const d of definitions) {
       if (
         d.confirmationRequired === false &&
         this.executor.requiresConfirmation?.(d.id) !== false
       )
         throw new Error("配置不能降低执行器确认要求");
+      const fields = [...d.fields].sort((a, b) => a.name.localeCompare(b.name)).map((field) => [
+        field.name, field.kind, field.required ?? false,
+        field.maxLength, field.min, field.max, field.maxItems,
+      ]);
+      this.presetVersions.set(d.id, createHash("sha256").update(JSON.stringify([
+        "task-preset-v1", d.id, d.executor, executor.protocolVersion, this.requiresConfirmation(d.id), fields,
+      ])).digest("hex"));
+    }
+  }
+  forTurn(sessionId: string) {
+    const snapshot = snapshotTasks(this.store, sessionId);
+    return {
+      tasks: new TaskManager(this.executor, this.definitions, this.policy, this.store, snapshot.state),
+      commit: snapshot.commit,
+    };
+  }
+  private requiresConfirmation(preset: Preset) {
+    return this.registry.getPreset(preset).confirmationRequired !== false ||
+      this.executor.requiresConfirmation?.(preset) !== false;
+  }
+  private supports(task: Task) {
+    const version = this.presetVersions.get(task.preset);
+    return version !== undefined && (task.presetVersion === undefined
+      ? task.configVersion === this.policy.configVersion &&
+        task.requiresConfirmation === this.requiresConfirmation(task.preset)
+      : task.presetVersion === version);
+  }
+  private restore(data: string): Task {
+    const task = JSON.parse(data) as Task;
+    if (!this.supports(task))
+      throw new HttpError(409, "当前配置与已保存的任务不兼容", "task_config_incompatible");
+    if (task.presetVersion === undefined) {
+      try {
+        this.registry.parsePatch(task.draft, task.preset);
+      } catch {
+        throw new HttpError(409, "旧草稿与当前任务字段不兼容", "task_config_incompatible");
+      }
+      task.presetVersion = this.presetVersions.get(task.preset);
+      if (task.status === "failed" && task.requiresConfirmation) {
+        task.status = "execution_unknown";
+        task.error = "旧任务的执行结果待核对，请先查看下游结果";
+      }
+    }
+    return task;
   }
   ensure(sessionId: string, preset?: Preset): Task | undefined {
-    const existing = this.forSession(sessionId);
-    if (existing) {
-      if (preset && existing.preset !== preset) {
-        if (this.policy.switching) return this.start(sessionId, preset);
-        throw new HttpError(409, "切换任务类型请新建对话");
+    if (!preset) return this.forSession(sessionId);
+    return this.state.transaction(() => {
+      const existing = this.forSession(sessionId);
+      if (existing && existing.preset !== preset) {
+        if (!this.policy.switching) throw new HttpError(409, "切换任务类型请新建对话");
+        this.pauseCurrent(sessionId);
       }
-      return existing;
-    }
-    if (!preset) return undefined;
+      return existing?.preset === preset ? existing : this.createTask(sessionId, preset);
+    });
+  }
+  private createTask(sessionId: string, preset: Preset): Task {
     this.registry.getPreset(preset);
     const t: Task = {
       execution: structuredClone(
         this.executor.target ?? { label: "已注册执行器" },
       ),
-      requiresConfirmation:
-        this.registry.getPreset(preset).confirmationRequired !== false ||
-        this.executor.requiresConfirmation?.(preset) !== false,
+      requiresConfirmation: this.requiresConfirmation(preset),
       id: randomUUID(),
       sessionId,
       preset,
@@ -106,6 +158,7 @@ export class TaskManager {
       ),
       version: 0,
       configVersion: this.policy.configVersion,
+      presetVersion: this.presetVersions.get(preset),
       draft: {},
       missing: [],
       status: "collecting",
@@ -113,41 +166,32 @@ export class TaskManager {
     t.missing = this.registry.missingFields(t.draft, preset);
     if (!t.missing.length)
       t.status = t.requiresConfirmation ? "awaiting_confirmation" : "ready";
-    this.store.ensureSession(sessionId);
-    this.store.db
-      .prepare(
-        "INSERT INTO tasks(id,session_id,is_current,data) VALUES (?,?,1,?)",
-      )
-      .run(t.id, sessionId, JSON.stringify(t));
-    return structuredClone(t);
+    this.state.insertTask(t);
+    this.state.setCurrentTask(sessionId, t.id);
+    return t;
   }
   private pauseCurrent(sessionId: string) {
     const previous = this.forSession(sessionId);
     if (!previous) return;
     if (["approved", "executing"].includes(previous.status))
       throw new HttpError(409, "当前任务正在执行，待结果确认后再切换");
-    if (!["succeeded", "cancelled", "paused"].includes(previous.status)) {
+    if (!["succeeded", "cancelled", "paused", "execution_unknown"].includes(previous.status)) {
       previous.status = "paused";
       previous.version++;
-      this.store.saveTask(previous);
+      this.state.saveTask(previous);
     }
   }
   start(sessionId: string, preset: Preset): Task {
     if (!this.policy.switching) throw new HttpError(409, "任务切换未启用");
     this.registry.getPreset(preset);
-    return this.store.transaction(() => {
+    return this.state.transaction(() => {
       this.pauseCurrent(sessionId);
-      this.store.db
-        .prepare(
-          "UPDATE tasks SET is_current=0 WHERE session_id=? AND is_current=1",
-        )
-        .run(sessionId);
-      return this.ensure(sessionId, preset)!;
+      return this.createTask(sessionId, preset);
     });
   }
   resume(sessionId: string, taskId: string) {
     if (!this.policy.switching) throw new HttpError(409, "任务切换未启用");
-    return this.store.transaction(() => {
+    return this.state.transaction(() => {
       const task = this.get(taskId, sessionId);
       if (task.status !== "paused")
         throw new HttpError(409, "只能恢复已暂停任务");
@@ -158,15 +202,8 @@ export class TaskManager {
         : task.requiresConfirmation
           ? "awaiting_confirmation"
           : "ready";
-      this.store.saveTask(task);
-      this.store.db
-        .prepare(
-          "UPDATE tasks SET is_current=0 WHERE session_id=? AND is_current=1",
-        )
-        .run(sessionId);
-      this.store.db
-        .prepare("UPDATE tasks SET is_current=1 WHERE id=?")
-        .run(task.id);
+      this.state.saveTask(task);
+      this.state.setCurrentTask(sessionId, task.id);
       return task;
     });
   }
@@ -208,110 +245,127 @@ export class TaskManager {
     ];
   }
   routingContext(sessionId: string) {
-    return this.store.db
-      .prepare("SELECT data FROM tasks WHERE session_id=?")
-      .all(sessionId)
-      .map((row) => JSON.parse(String(row.data)) as Task)
+    return this.state.taskRows(sessionId)
+      .map((row) => JSON.parse(row.data) as Task)
+      .filter((task) => this.supports(task))
       .map((t) => ({ id: t.id, preset: t.preset, status: t.status }));
   }
   forSession(sessionId: string) {
-    if (!this.definitions.length) return undefined;
-    const row = this.store.db
-      .prepare("SELECT data FROM tasks WHERE session_id=? AND is_current=1")
-      .get(sessionId);
-    return row ? (JSON.parse(String(row.data)) as Task) : undefined;
+    const row = this.state.taskRows(sessionId).find((row) => row.is_current);
+    return row && this.restore(row.data);
   }
   get(id: string, sessionId: string) {
-    const row = this.store.db
-      .prepare("SELECT data FROM tasks WHERE id=? AND session_id=?")
-      .get(id, sessionId);
-    const t = row && (JSON.parse(String(row.data)) as Task);
-    if (!t || t.sessionId !== sessionId) throw new HttpError(404, "任务不存在");
-    return structuredClone(t);
+    const row = this.state.taskRows(sessionId).find((row) => row.id === id);
+    if (!row) throw new HttpError(404, "任务不存在");
+    return this.restore(row.data);
   }
   update(id: string, sessionId: string, version: number, patch: unknown) {
-    const t = this.get(id, sessionId);
-    if (t.version !== version)
-      throw new HttpError(409, "草稿版本已变更，请刷新预览");
-    if (
-      !["collecting", "awaiting_confirmation", "ready", "failed"].includes(
-        t.status,
-      )
-    )
-      throw new HttpError(409, "当前任务不能修改");
-    t.draft = { ...t.draft, ...this.registry.parsePatch(patch, t.preset) };
-    t.version++;
-    t.missing = this.registry.missingFields(t.draft, t.preset);
-    t.status = t.missing.length
-      ? "collecting"
-      : t.requiresConfirmation
-        ? "awaiting_confirmation"
-        : "ready";
-    delete t.error;
-    delete t.result;
-    this.store.saveTask(t);
-    return structuredClone(t);
+    return this.state.transaction(() => {
+      const task = this.get(id, sessionId);
+      if (task.version !== version)
+        throw new HttpError(409, "草稿版本已变更，请刷新预览");
+      if (!["collecting", "awaiting_confirmation", "ready", "failed"].includes(task.status))
+        throw new HttpError(409, "当前任务不能修改");
+      task.draft = { ...task.draft, ...this.registry.parsePatch(patch, task.preset) };
+      task.version++;
+      task.missing = this.registry.missingFields(task.draft, task.preset);
+      task.status = task.missing.length
+        ? "collecting"
+        : task.requiresConfirmation ? "awaiting_confirmation" : "ready";
+      delete task.error;
+      delete task.result;
+      this.state.saveTask(task);
+      return task;
+    });
   }
   cancel(id: string, sessionId: string) {
-    const t = this.get(id, sessionId);
-    if (["approved", "executing", "succeeded"].includes(t.status))
-      throw new HttpError(409, "执行中或已完成的任务不能取消");
-    t.status = "cancelled";
-    this.store.saveTask(t);
-    return t;
+    return this.state.transaction(() => {
+      const task = this.get(id, sessionId);
+      if (["approved", "executing", "execution_unknown", "succeeded"].includes(task.status))
+        throw new HttpError(409, "执行中、结果待核对或已完成的任务不能取消");
+      task.status = "cancelled";
+      this.state.saveTask(task);
+      return task;
+    });
   }
   async confirm(id: string, sessionId: string, version: number): Promise<Task> {
-    const t = this.get(id, sessionId);
-    if (t.version !== version)
+    if (this.state !== this.store)
+      throw new HttpError(409, "请在回合之外确认已保存的草稿");
+    return this.execute(id, sessionId, version);
+  }
+  async executeTask(id: string, sessionId: string): Promise<Task> {
+    return this.execute(id, sessionId);
+  }
+  private async execute(id: string, sessionId: string, confirmedVersion?: number): Promise<Task> {
+    const current = this.get(id, sessionId);
+    if (confirmedVersion !== undefined && current.version !== confirmedVersion)
       throw new HttpError(409, "确认的草稿版本已过期，请重新查看预览");
-    if (t.status === "succeeded") return t;
-    if (this.inFlight.has(id)) return this.inFlight.get(id)!;
-    if (t.status !== "awaiting_confirmation" && t.status !== "failed")
-      throw new HttpError(409, "草稿未准备好或任务已取消");
-    if (this.registry.missingFields(t.draft, t.preset).length)
-      throw new HttpError(409, "必填信息不完整");
-    t.status = "approved";
-    this.store.saveTask(t);
-    const promise = this.executeTask(id, sessionId);
-    this.inFlight.set(id, promise);
+    if (current.status === "succeeded" || current.status === "execution_unknown") return current;
+    if (current.requiresConfirmation && confirmedVersion === undefined)
+      throw new HttpError(409, "需要用户在页面确认当前版本，模型不能代替用户授权");
+    const running = this.inFlight.get(id);
+    if (running) return running;
+
+    const claimed = this.state.transaction(() => {
+      const task = this.get(id, sessionId);
+      if (confirmedVersion !== undefined && task.version !== confirmedVersion)
+        throw new HttpError(409, "确认的草稿版本已过期，请重新查看预览");
+      if (task.status === "succeeded" || task.status === "execution_unknown") return task;
+      if (task.status === "executing")
+        throw new HttpError(409, "执行正在进行或结果待核对，请先查看下游结果", "execution_pending");
+      const allowed = confirmedVersion !== undefined
+        ? ["awaiting_confirmation", "failed", "approved"]
+        : ["ready", "failed"];
+      if (!allowed.includes(task.status))
+        throw new HttpError(409, "草稿未准备好或任务已取消");
+      if (this.registry.missingFields(task.draft, task.preset).length)
+        throw new HttpError(409, "必填信息不完整");
+      task.status = "executing";
+      delete task.error;
+      this.state.saveTask(task);
+      return task;
+    });
+    if (claimed.status !== "executing") return claimed;
+    const execution = this.runExecution(claimed);
+    this.inFlight.set(id, execution);
     try {
-      return await promise;
+      return await execution;
     } finally {
       this.inFlight.delete(id);
     }
   }
-  async executeTask(id: string, sessionId: string) {
-    const t = this.get(id, sessionId);
-    if (t.status === "succeeded") return t;
-    if (
-      t.status !== "approved" &&
-      !(["ready", "failed"].includes(t.status) && !t.requiresConfirmation)
-    )
-      throw new HttpError(
-        409,
-        "需要用户在页面确认当前版本，模型不能代替用户授权",
-      );
-    if (this.registry.missingFields(t.draft, t.preset).length)
-      throw new HttpError(409, "输入不完整");
-    t.status = "executing";
-    this.store.saveTask(t);
+  private async runExecution(task: Task) {
     try {
-      t.result = await this.executor.execute(
-        t.preset,
-        structuredClone(t.draft),
-        structuredClone(t.subject),
-        `${t.id}:${t.version}:${t.subject.id}`,
+      const result = await this.executor.execute(
+        task.preset,
+        structuredClone(task.draft),
+        structuredClone(task.subject),
+        `${task.id}:${task.version}:${task.subject.id}`,
       );
-      t.status = "succeeded";
+      task.result = JSON.parse(JSON.stringify(result)) as ExecutionResult;
+      task.status = "succeeded";
     } catch (error) {
-      t.status = "failed";
-      t.error =
-        error instanceof HttpError
-          ? error.message
-          : "执行失败，可确认重试同一版本；已保留幂等键";
+      if (!task.requiresConfirmation || error instanceof TaskExecutionRejected) {
+        task.status = "failed";
+        task.error = error instanceof TaskExecutionRejected ? error.message : "只读执行失败，可以重试";
+      } else {
+        task.status = "execution_unknown";
+        task.error = "执行结果待核对，请先查看下游结果";
+      }
     }
-    this.store.saveTask(t);
-    return structuredClone(t);
+    const finish = () => this.state.transaction(() => {
+      const current = this.get(task.id, task.sessionId);
+      if (current.version === task.version && current.status === task.status) return current;
+      if (current.version !== task.version || current.status !== "executing")
+        throw new HttpError(409, "执行状态已变更");
+      this.state.saveTask(task);
+      return task;
+    });
+    try {
+      return finish();
+    } catch {
+      return finish();
+    }
   }
   instructions(task: Task) {
     const preset = this.registry.getPreset(task.preset);

@@ -22,7 +22,7 @@ export type Model = {
   ) => Promise<Message>;
 };
 export type ChatInput = {
-  formReply?: { id: string; fingerprint: string };
+  formReply?: { id: string; fingerprint: string; task?: { id: string; version: number } };
   sessionId?: string;
   requestId?: string;
   message: string;

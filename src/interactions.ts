@@ -24,6 +24,7 @@ export type Card = {
   version?: number;
   snapshot?: unknown;
   result?: import("./tasks/index.ts").Task["result"];
+  executionStatus?: "executing" | "execution_unknown";
   status: "pending" | "completed";
 };
 function interactionRules(policy: {
@@ -82,6 +83,7 @@ export class Interactions {
     sessionId: string,
     tasks: TaskManager,
     onCard: (card: Card) => void,
+    options: { persistWithTurn?: boolean } = {},
   ): Tool[] {
     if (!this.policy.allowedKinds.length) return [];
     const { optionsKey, ...staticFields } = formFieldSchema.properties;
@@ -194,7 +196,7 @@ export class Interactions {
               execution: task.execution,
             };
           }
-          this.cards.set(card.id, { sessionId, card });
+          if (!options.persistWithTurn) this.cards.set(card.id, { sessionId, card });
           onCard(structuredClone(card));
           return { interactionId: card.id, status: "waiting_for_user" };
         },
@@ -235,9 +237,9 @@ export class Interactions {
   }
   private assertFormCurrent(card: Card, sessionId: string, tasks: TaskManager) {
     if (!card.taskId) return;
-    const task = tasks.get(card.taskId, sessionId);
+    const task = tasks.forSession(sessionId);
     if (
-      task.version !== card.version ||
+      task?.id !== card.taskId || task.version !== card.version ||
       !["collecting", "awaiting_confirmation", "ready", "failed"].includes(task.status)
     )
       throw new HttpError(
@@ -312,7 +314,12 @@ export class Interactions {
         this.assertFormCurrent(card, sessionId, tasks);
       }
       return chat(
-        { sessionId, message, formReply: { id, fingerprint } },
+        {
+          sessionId, message, formReply: {
+            id, fingerprint,
+            ...(card.taskId && card.version !== undefined ? { task: { id: card.taskId, version: card.version } } : {}),
+          },
+        },
         signal,
         emit,
       );
@@ -343,9 +350,13 @@ export class Interactions {
       card.result = task.result;
     }
     return {
-      card: structuredClone(card),
+      card: {
+        ...structuredClone(card),
+        executionStatus: task.status === "execution_unknown" ? task.status : undefined,
+      },
       result: task.result,
       status: task.status,
+      error: task.error,
     };
   }
 }

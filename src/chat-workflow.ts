@@ -16,7 +16,7 @@ export function scopeInstructions(scope: NonNullable<ApplicationConfig["scope"]>
 
 export function createChatWorkflow(
   tools: Tool[],
-  tasks: TaskManager,
+  defaultTasks: TaskManager,
   interactions: Interactions,
   application?: ApplicationConfig,
 ) {
@@ -24,7 +24,11 @@ export function createChatWorkflow(
   const basePrompt = (application?.role ?? defaultRole) +
     (scope ? "\n" + scopeInstructions(scope) : "");
 
-  return (sessionId: string, { message, images, preset }: Pick<ChatInput, "message" | "images" | "preset">) => {
+  return (
+    sessionId: string,
+    { message, images, preset }: Pick<ChatInput, "message" | "images" | "preset">,
+    tasks = defaultTasks,
+  ) => {
     const task = tasks.ensure(sessionId, preset);
     const cards: Card[] = [];
     const phase = (current: Task | undefined, afterHandoff = false): TurnPhase => {
@@ -41,7 +45,7 @@ export function createChatWorkflow(
         tools: [
           ...(current ? tasks.tools(sessionId) : tools),
           ...(afterHandoff ? [] : routing),
-          ...interactions.tools(sessionId, tasks, (card) => cards.push(card)),
+          ...interactions.tools(sessionId, tasks, (card) => cards.push(card), { persistWithTurn: true }),
         ],
       };
     };

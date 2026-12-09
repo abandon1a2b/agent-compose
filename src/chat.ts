@@ -47,7 +47,14 @@ export function createChatHandler(
 
     active.add(id);
     try {
-      const prepared = prepare(id, input);
+      const taskTurn = tasks.forTurn(id);
+      if (formReply?.task) {
+        const current = taskTurn.tasks.forSession(id);
+        if (current?.id !== formReply.task.id || current.version !== formReply.task.version ||
+            !["collecting", "awaiting_confirmation", "ready", "failed"].includes(current.status))
+          throw new HttpError(409, "表单对应的草稿已变化，请在对话中请求新的表单", "stale_interaction");
+      }
+      const prepared = prepare(id, input, taskTurn.tasks);
       const conversation = previous && (previous.taskId ?? undefined) === prepared.taskId
         ? previous.context
         : { messages: [] };
@@ -68,23 +75,25 @@ export function createChatHandler(
       });
       signal.throwIfAborted();
       const metrics = turn.output.compression;
+      const task = taskTurn.tasks.forSession(id);
       const output = {
         ...turn.output,
         compression: metrics.reason === "context_handoff"
           ? { ...metrics, reason: "task_switched" }
           : metrics,
         sessionId: id,
-        interactions: prepared.cards,
-        task: tasks.forSession(id),
+        interactions: prepared.cards.filter((card) =>
+          !card.taskId || (card.taskId === task?.id && card.version === task.version)),
+        task,
       };
       store.commit(
         id, previous?.seq ?? 0, prepared.taskId, turn.conversation, turn.messages, output,
-        formReply, requestId,
+        formReply, requestId, taskTurn.commit,
       );
       return output;
     } catch (error) {
       if (error instanceof HttpError && error.code === "handoff_step_limit")
-        throw new HttpError(error.status, "任务已切换，请继续提供内容");
+        throw new HttpError(error.status, "回合步数已用完，任务切换未保存，请重试", error.code);
       throw error;
     } finally {
       active.delete(id);

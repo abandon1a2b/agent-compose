@@ -233,13 +233,13 @@ function Confirmation({ card, sessionId, busy, update }: InteractionProps) {
     setWorking(true);
     setFeedback("");
     try {
-      const result = await api<{ card: Card; result?: Card["result"]; status: string }>(
+      const result = await api<{ card: Card; result?: Card["result"]; status: string; error?: string }>(
         `/interactions/${encodeURIComponent(card.id)}/confirm`, jsonRequest("POST", { sessionId }),
       );
       update({ ...result.card, result: result.result });
       setFeedback(typeof result.result?.message === "string"
         ? result.result.message
-        : result.status === "failed" ? "执行失败，可以重试。" : "执行已完成。");
+        : result.status === "failed" ? result.error ?? "执行失败，可以重试。" : "");
     } catch (error) {
       setFeedback((error as Error).message);
     } finally {
@@ -263,12 +263,15 @@ function Confirmation({ card, sessionId, busy, update }: InteractionProps) {
         ))}
       </dl>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy || working || complete || !sessionId} onClick={() => void confirm()}>
-          {complete ? "已完成" : working ? "正在执行…" : "确认执行"}
+        <Button size="sm" disabled={busy || working || complete || card.executionStatus === "execution_unknown" || !sessionId}
+          onClick={() => void confirm()}>
+          {complete ? "已完成" : working ? "正在执行…" : card.executionStatus === "execution_unknown"
+            ? "结果待核对" : card.executionStatus === "executing" ? "查看执行状态" : "确认执行"}
         </Button>
         {url && <Button asChild variant="outline" size="sm"><a href={url} target="_blank" rel="noreferrer">查看结果 <ExternalLink /></a></Button>}
       </div>
-      {feedback && <p role="status">{feedback}</p>}
+      {(feedback || card.executionStatus) && <p role="status">{feedback ||
+        (card.executionStatus === "execution_unknown" ? "执行结果待核对，请先查看下游结果。" : "执行正在进行或结果待核对。")}</p>}
     </div>
   );
 }

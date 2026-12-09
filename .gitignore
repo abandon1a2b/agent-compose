@@ -15,3 +15,7 @@ examples/chatkit/
 
 # Private overrides for the local application
 /configs/local.yaml
+
+# Private support resources and tool definitions
+/resource/tool/
+/resource/knowledge/

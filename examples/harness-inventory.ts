@@ -36,6 +36,7 @@ export function buildHarnessInventory(
   version: string,
   baseTools: Tool[],
   interactions: Interactions,
+  commonTools: Tool[] = [],
 ) {
   const store = new SqliteStore();
   try {
@@ -44,7 +45,7 @@ export function buildHarnessInventory(
       configVersion: version,
       subject: app.subject,
     }, store);
-    const prepare = createChatWorkflow(baseTools, tasks, interactions, app);
+    const prepare = createChatWorkflow(baseTools, tasks, interactions, app, commonTools);
     const prompts: Prompt[] = [
       {
         id: "application.role", title: "助手角色", group: "对话入口", role: "system",
@@ -58,6 +59,7 @@ export function buildHarnessInventory(
     });
     const tools = new Map<string, ToolEntry>();
     const baseNames = new Set(baseTools.map(({ name }) => name));
+    const commonNames = new Set(commonTools.map(({ name }) => name));
     const routingNames = new Set(tasks.routingTools("preview").map(({ name }) => name));
     const interactionNames = new Set(interactions.tools("preview", tasks, () => {}).map(({ name }) => name));
     const onDemand = app.loadToolsOnDemand ?? false;
@@ -73,6 +75,7 @@ export function buildHarnessInventory(
         let entry = tools.get(name);
         if (!entry) {
           const group = name === "select_tools" && onDemand ? "工具加载"
+            : commonNames.has(name) ? "公共工具"
             : baseNames.has(name) ? "应用工具"
             : routingNames.has(name) ? "任务路由"
             : interactionNames.has(name) ? "用户交互" : "任务工具";

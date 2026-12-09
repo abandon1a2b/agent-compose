@@ -19,6 +19,7 @@ export function createChatWorkflow(
   defaultTasks: TaskManager,
   interactions: Interactions,
   application?: ApplicationConfig,
+  commonTools: Tool[] = [],
 ) {
   const scope = application?.scope;
   const basePrompt = (application?.role ?? defaultRole) +
@@ -43,6 +44,7 @@ export function createChatWorkflow(
       return {
         systemPrompt,
         tools: [
+          ...commonTools,
           ...(current ? tasks.tools(sessionId) : tools),
           ...(afterHandoff ? [] : routing),
           ...interactions.tools(sessionId, tasks, (card) => cards.push(card), { persistWithTurn: true }),

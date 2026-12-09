@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import {
   compactContext,
   contextMessages,
@@ -12,6 +14,7 @@ import {
 } from "../src/compression.ts";
 import { estimateInputTokens } from "../src/token-budget.ts";
 import { createChatHandler } from "../src/chat.ts";
+import { createDeepSeekModel } from "../src/model.ts";
 import { runLoop } from "../src/loop.ts";
 import type { Message, Model, Tool } from "../src/types.ts";
 
@@ -173,6 +176,51 @@ test("invalid or failed summaries fall back without deleting source context", as
   });
   assert.equal(failed.info.reason, "summary_failed");
   assert.strictEqual(failed.conversation, state);
+});
+
+test("summary prompts name the context target and retry an oversized summary once", async () => {
+  const prompts: string[] = [];
+  const result = await compact(conversation(), {
+    async complete(messages, _tools, _signal, options) {
+      prompts.push(messages[0].content);
+      assert.equal(options?.maxOutputTokens, policy.summaryMaxTokens);
+      return {
+        role: "assistant",
+        content: prompts.length === 1 ? "过长".repeat(1000) : "保留客户编号 H-7291。",
+      };
+    },
+  });
+  assert.match(prompts[0], new RegExp(`总输入目标为 ${result.info.targetTokens} tokens`));
+  assert.match(prompts[1], /上一次摘要超出长度上限/);
+  assert.equal(result.info.modelCalls, 2);
+  assert.equal(result.info.status, "compressed");
+  assert.equal(result.info.targetReached, true);
+  assert.equal(result.info.summaryBudgetTokens, policy.summaryMaxTokens);
+  assert.ok(result.info.summaryTokens! > 0 && result.info.summaryTokens! <= policy.summaryMaxTokens);
+  assert.ok(result.info.afterInputTokens < result.info.beforeInputTokens);
+});
+
+test("a DeepSeek summary truncated at the output limit is retried", async (t) => {
+  let attempts = 0;
+  const server = createServer((_request, response) => {
+    const first = ++attempts === 1;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ choices: [{
+      finish_reason: first ? "length" : "stop",
+      message: { role: "assistant", content: first ? "截断的摘要" : "保留客户编号 H-7291。" },
+    }] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const model = createDeepSeekModel({ apiKey: "test", baseURL: `http://127.0.0.1:${address.port}` });
+  const result = await compact(conversation(), model);
+  assert.equal(attempts, 2);
+  assert.equal(result.info.modelCalls, 2);
+  assert.equal(result.info.status, "compressed");
+  assert.equal(result.conversation.summary, "保留客户编号 H-7291。");
 });
 
 test("a longer replacement is skipped and cancellation is propagated", async () => {

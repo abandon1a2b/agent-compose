@@ -17,10 +17,10 @@ export function createChatHandler(
   options: Partial<CompressionPolicy> = {},
   tasks: TaskManager = new TaskManager(),
   interactions: Interactions = new Interactions(),
-  settings: { runtime?: RuntimeConfig; application?: ApplicationConfig } = {},
+  settings: { runtime?: RuntimeConfig; application?: ApplicationConfig; commonTools?: Tool[] } = {},
 ): ChatHandler {
   const compression = validateCompressionPolicy({ ...defaultCompressionPolicy, ...options });
-  const prepare = createChatWorkflow(tools, tasks, interactions, settings.application);
+  const prepare = createChatWorkflow(tools, tasks, interactions, settings.application, settings.commonTools);
   const store = tasks.store;
   const active = new Set<string>();
 

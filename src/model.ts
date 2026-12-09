@@ -106,7 +106,7 @@ export function createDeepSeekModel(options: Options): Model {
           const choice = part.choices?.[0];
           if (!choice) continue;
           if (choice.finish_reason === "length")
-            throw new HttpError(502, "DeepSeek 输出达到长度上限");
+            throw new HttpError(502, "DeepSeek 输出达到长度上限", "model_output_limit");
           if (choice.finish_reason) {
             if (!["stop", "tool_calls"].includes(choice.finish_reason))
               throw new HttpError(502, "DeepSeek 未正常完成");
@@ -162,7 +162,7 @@ export function createDeepSeekModel(options: Options): Model {
         throw new HttpError(502, "DeepSeek 返回了无效 JSON");
       }
       if (data?.choices?.[0]?.finish_reason === "length")
-        throw new HttpError(502, "DeepSeek 输出达到长度上限，请缩小问题");
+        throw new HttpError(502, "DeepSeek 输出达到长度上限，请缩小问题", "model_output_limit");
       const message = data?.choices?.[0]?.message;
       if (
         !message ||

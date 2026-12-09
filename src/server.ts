@@ -111,6 +111,7 @@ export function createHttpServer(
   uiRoot?: URL,
   runtime: {
     requestTimeoutMs?: number;
+    commonTools?: Tool[];
     handleRoute?: (request: IncomingMessage, response: ServerResponse, url: URL) => boolean | Promise<boolean>;
   } = {},
   uiPages?: ReadonlyMap<string, { contentType: string; read(): string }>,
@@ -185,26 +186,20 @@ export function createHttpServer(
       }
     }
     if (request.method === "GET" && path === "/tools") {
-      return json(
-        response,
-        200,
-        (tasks?.forSession(
-          new URL(request.url!, "http://localhost").searchParams.get(
-            "sessionId",
-          ) ?? "",
-        )
-          ? tasks.tools(
-              new URL(request.url!, "http://localhost").searchParams.get(
-                "sessionId",
-              )!,
-            )
-          : tools
-        ).map(({ name, description, parameters }) => ({
-          name,
-          description,
-          parameters,
-        })),
-      );
+      try {
+        const sessionId = searchParams.get("sessionId") ?? "";
+        const available = tasks?.forSession(sessionId) ? tasks.tools(sessionId) : tools;
+        return json(response, 200,
+          [...(runtime.commonTools ?? []), ...available].map(({ name, description, parameters }) => ({
+            name, description, parameters,
+          })),
+        );
+      } catch (error) {
+        return json(response, error instanceof HttpError ? error.status : 500, {
+          error: error instanceof HttpError ? error.message : "工具读取失败",
+          code: error instanceof HttpError ? error.code : undefined,
+        });
+      }
     }
     if (path === "/images" && request.method === "POST") {
       try {

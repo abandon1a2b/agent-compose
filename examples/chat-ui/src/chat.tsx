@@ -102,13 +102,54 @@ function RenderMessage({ message, chat }: { message: Message; chat: Chat }) {
         ))}
         {result && <Collapsible className="message-trace">
           <CollapsibleTrigger asChild>
-            <Button size="xs" variant="ghost"><Braces />{result.modelCalls} 次模型调用 · {result.toolCalls.length} 次工具调用 <ChevronDown /></Button>
+            <Button size="xs" variant="ghost"><Braces />{result.modelCalls} 次模型调用 · {result.toolCalls.length} 次工具调用
+              {result.compression.status === "compressed" && " · 已压缩"} <ChevronDown /></Button>
           </CollapsibleTrigger>
-          <CollapsibleContent><pre className="data-block">{JSON.stringify({ toolCalls: result.toolCalls, compression: result.compression }, null, 2)}</pre></CollapsibleContent>
+          <CollapsibleContent className="space-y-2">
+            <CompressionDetails metrics={result.compression} />
+            {!!result.toolCalls.length && <pre className="data-block">{JSON.stringify(result.toolCalls, null, 2)}</pre>}
+          </CollapsibleContent>
         </Collapsible>}
       </div>
     </article>
   );
+}
+
+function CompressionDetails({ metrics }: { metrics: CompressionInfo }) {
+  const percent = (ratio: number) => `${(ratio * 100).toFixed(2)}%`;
+  const count = (value: number) => value.toLocaleString();
+  const switched = ["task_switched", "context_handoff"].includes(metrics.reason);
+  const statusByReason: Record<string, string> = {
+    below_threshold: "未触发压缩",
+    disabled: "压缩已关闭",
+    not_enough_turns: "暂无可压缩的旧回合",
+    not_smaller: "摘要没有缩小输入，保留原历史",
+    summary_failed: "摘要失败，保留原历史",
+  };
+  const status = switched ? "任务切换后重新组装上下文"
+    : metrics.status === "compressed" ? (metrics.targetReached ? "已压缩 · 达到目标" : "已压缩 · 高于目标")
+    : statusByReason[metrics.reason] ?? "本轮未压缩";
+  return <section className="space-y-2 rounded-lg border p-3" aria-label="上下文与压缩">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <strong>上下文使用量</strong><span className="text-xs text-muted-foreground">{status}</span>
+    </div>
+    <progress className="context-meter" value={Math.min(1, metrics.afterRatio)} max={1} aria-label="上下文使用量" />
+    <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
+      <div><dt className="text-muted-foreground">处理前</dt><dd>{count(metrics.beforeInputTokens)} tokens · {percent(metrics.beforeRatio)}</dd></div>
+      <div><dt className="text-muted-foreground">{switched ? "切换后" : "处理后"}</dt>
+        <dd>{count(metrics.afterInputTokens)} tokens · {percent(metrics.afterRatio)}</dd></div>
+      <div><dt className="text-muted-foreground">压缩目标</dt>
+        <dd>≤ {count(metrics.targetTokens)} tokens · {percent(metrics.targetTokens / metrics.inputBudgetTokens)}</dd></div>
+      <div><dt className="text-muted-foreground">触发阈值</dt>
+        <dd>{count(metrics.triggerTokens)} / {count(metrics.inputBudgetTokens)} tokens</dd></div>
+    </dl>
+    {metrics.status === "compressed" && <p className="text-xs text-muted-foreground">
+      归纳 {metrics.summarizedTurns} 轮，保留 {metrics.keptTurns} 轮
+      {metrics.summaryTokens !== undefined && metrics.summaryBudgetTokens !== undefined &&
+        ` · 摘要 ${count(metrics.summaryTokens)} / ${count(metrics.summaryBudgetTokens)} tokens`}
+    </p>}
+    <p className="text-xs text-muted-foreground">Token 用量为估算值。</p>
+  </section>;
 }
 
 type Tool = { name: string; description: string; parameters: unknown };
@@ -163,12 +204,7 @@ function Inspector({ chat, metrics, navigation }: { chat: Chat; metrics?: Compre
               </div>
               {feedback && <p role="status" className="text-sm">{feedback}</p>}
             </form>}
-            {metrics && <div className="space-y-2 rounded-lg border p-3">
-              <div className="flex justify-between text-sm"><strong>上下文使用量</strong><span>{(metrics.afterRatio * 100).toFixed(2)}%</span></div>
-              <progress className="context-meter" value={Math.min(1, metrics.afterRatio)} max={1} aria-label="上下文使用量" />
-              <p className="text-xs text-muted-foreground">{metrics.afterInputTokens.toLocaleString()} / {metrics.inputBudgetTokens.toLocaleString()} tokens（估算）</p>
-              <p className="text-xs text-muted-foreground">触发阈值 {Math.round(metrics.triggerTokens / metrics.inputBudgetTokens * 100)}% · 压缩目标 {Math.round(metrics.targetTokens / metrics.inputBudgetTokens * 100)}%</p>
-            </div>}
+            {metrics && <CompressionDetails metrics={metrics} />}
           </TabsContent>
           <TabsContent value="tools" className="space-y-2">
             {toolError ? <p role="alert" className="text-destructive">{toolError}</p> :

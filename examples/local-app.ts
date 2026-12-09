@@ -7,6 +7,8 @@ import { createChatHandler } from "../src/chat.ts";
 import { loadModel } from "../src/model.ts";
 import { createHttpServer } from "../src/server.ts";
 import { SqliteStore } from "../src/storage.ts";
+import { getCurrentTime } from "../src/tools/current-time.ts";
+import { withCurrentTimeMock } from "./current-time-mock.ts";
 import { buildHarnessInventory } from "./harness-inventory.ts";
 import { createProfileApp, profileInstructions, profileSuggestion, withProfileMock } from "./profiles/app.ts";
 
@@ -45,14 +47,16 @@ const tasks = new TaskManager(
   store,
 );
 const tools = demoProfiles ? [profiles.tool] : [];
+const commonTools = [getCurrentTime];
 const interactions = new Interactions(config.runtime.interaction);
+const chatModel = mode === "mock" ? withCurrentTimeMock(model) : model;
 const chat = createChatHandler(
-  mode === "mock" && demoProfiles ? withProfileMock(model) : model,
+  mode === "mock" && demoProfiles ? withProfileMock(chatModel) : chatModel,
   tools,
   config.runtime.compression,
   tasks,
   interactions,
-  { runtime: config.runtime, application: app },
+  { runtime: config.runtime, application: app, commonTools },
 );
 let inventoryJson: string | undefined;
 const server = createHttpServer(
@@ -62,7 +66,7 @@ const server = createHttpServer(
   tasks,
   interactions,
   serveUi ? uiRoot : undefined,
-  { ...config.runtime, handleRoute: profiles.handleRoute },
+  { ...config.runtime, commonTools, handleRoute: profiles.handleRoute },
   new Map([
     ["/harness", {
       contentType: "text/html; charset=utf-8",
@@ -71,7 +75,7 @@ const server = createHttpServer(
     ["/harness/inventory.json", {
       contentType: "application/json; charset=utf-8",
       read: () => inventoryJson ??= JSON.stringify(
-        buildHarnessInventory(app, config.runtime, config.version, tools, interactions),
+        buildHarnessInventory(app, config.runtime, config.version, tools, interactions, commonTools),
       ),
     }],
     ["/suggestions.json", {

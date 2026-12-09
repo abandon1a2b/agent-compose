@@ -1,4 +1,4 @@
-import { createToolExecutor } from "./tool-executor.ts";
+import { createToolSet } from "./tool-executor.ts";
 import {
   HttpError,
   type Message,
@@ -11,7 +11,7 @@ import { estimateInputTokens } from "./token-budget.ts";
 /** One user turn: model -> tools -> model, until an answer or the step limit. */
 export async function runLoop(
   model: Model,
-  tools: Tool[],
+  tools: Tool[] | ReturnType<typeof createToolSet>,
   history: Message[],
   signal: AbortSignal,
   maxSteps = 6,
@@ -23,12 +23,13 @@ export async function runLoop(
   } = {},
 ) {
   const messages = [...history];
-  const executeTool = createToolExecutor(tools);
+  const toolSet = Array.isArray(tools) ? createToolSet(tools) : tools;
   const trace: { name: string; ok: boolean }[] = [];
   for (let step = 1; step <= maxSteps; step++) {
     signal.throwIfAborted();
+    const { tools: availableTools, execute } = toolSet.step();
     if (
-      estimateInputTokens(messages, tools) > (limits.maxInputTokens ?? Infinity)
+      estimateInputTokens(messages, availableTools) > (limits.maxInputTokens ?? Infinity)
     ) {
       throw new HttpError(
         422,
@@ -36,7 +37,7 @@ export async function runLoop(
       );
     }
     limits.emit?.({ type: "step_start", step });
-    const answer = await model.complete(messages, tools, signal, {
+    const answer = await model.complete(messages, availableTools, signal, {
       maxOutputTokens: limits.maxOutputTokens,
       onDelta: limits.emit
         ? (text) => limits.emit!({ type: "text_delta", text })
@@ -66,7 +67,7 @@ export async function runLoop(
     if (
       calls.some(
         (call) =>
-          tools.find((t) => t.name === call.name)?.control === "handoff",
+          availableTools.find((t) => t.name === call.name)?.control === "handoff",
       ) &&
       calls.length !== 1
     )
@@ -76,10 +77,10 @@ export async function runLoop(
     for (const call of calls) {
       signal.throwIfAborted();
       limits.emit?.({ type: "tool_start", name: call.name });
-      const output = await executeTool(call, signal);
+      const output = await execute(call, signal);
       limits.emit?.({ type: "tool_end", name: call.name, ok: output.ok });
       if (output.ok) {
-        const control = tools.find((t) => t.name === call.name)?.control;
+        const control = availableTools.find((t) => t.name === call.name)?.control;
         awaiting ||= control === "await_user";
         handoff ||= control === "handoff";
       }

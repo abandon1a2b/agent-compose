@@ -10,7 +10,15 @@ export type FormField = {
   max?: number;
   maxLength?: number;
   options?: string[];
+  optionsKey?: string;
 };
+export type FormOption = { value: string; label: string };
+export type FormOptionProvider = {
+  description: string;
+  load: (context: { sessionId: string; signal: AbortSignal }) =>
+    readonly FormOption[] | Promise<readonly FormOption[]>;
+};
+export const optionKeyPattern = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
 export const formFieldSchema = {
   type: "object",
   properties: {
@@ -27,6 +35,7 @@ export const formFieldSchema = {
     max: { type: "number" },
     maxLength: { type: "integer" },
     options: { type: "array", items: { type: "string" } },
+    optionsKey: { type: "string" },
   },
   required: ["id", "type", "label"],
   additionalProperties: false,
@@ -85,17 +94,19 @@ export function parseFields(value: unknown): FormField[] {
     )
       throw new Error("文本上限不合法");
     if (["select", "multiselect"].includes(f.type)) {
-      if (
-        !Array.isArray(f.options) ||
-        !f.options.length ||
-        f.options.length > 8 ||
+      if (f.optionsKey !== undefined) {
+        if (typeof f.optionsKey !== "string" || !optionKeyPattern.test(f.optionsKey) || f.options !== undefined)
+          throw new Error("optionsKey 格式错误或与静态选项冲突");
+      } else if (
+        !Array.isArray(f.options) || !f.options.length || f.options.length > 8 ||
         new Set(f.options).size !== f.options.length ||
         f.options.some(
           (s: unknown) => typeof s !== "string" || !s.trim() || s.length > 120,
         )
-      )
-        throw new Error("选项定义不合法");
-    } else if (f.options !== undefined) throw new Error("该字段不支持选项");
+      ) throw new Error("选项定义不合法");
+    } else if (f.options !== undefined || f.optionsKey !== undefined) {
+      throw new Error("该字段不支持选项");
+    }
   }
   return structuredClone(value);
 }
@@ -115,7 +126,7 @@ export function validateValues(fields: FormField[], input: unknown) {
   if (Object.keys(source).some((k) => !fields.some((f) => f.id === k)))
     errors._form = "提交包含未知字段";
   for (const f of fields) {
-    const value = source[f.id];
+    const value = Object.hasOwn(source, f.id) ? source[f.id] : undefined;
     const empty =
       value === undefined ||
       value === null ||
@@ -140,14 +151,17 @@ export function validateValues(fields: FormField[], input: unknown) {
         !Array.isArray(value) ||
         value.length > 8 ||
         new Set(value).size !== value.length ||
-        value.some((v) => !f.options!.includes(v))
+        value.some((v) => typeof v !== "string" || v.length > 120 || !v.trim() ||
+          (f.optionsKey ? v !== v.trim() : !f.options?.includes(v)))
       )
         errors[f.id] = "请选择有效选项";
       else values[f.id] = value;
     } else if (
       typeof value !== "string" ||
       value.length > (f.maxLength ?? 2000) ||
-      (f.type === "select" && !f.options!.includes(value))
+      (f.type === "select" && (f.optionsKey
+        ? value.length > 120 || value !== value.trim()
+        : !f.options?.includes(value)))
     )
       errors[f.id] = "内容长度或选项不合法";
     else values[f.id] = value.trim();

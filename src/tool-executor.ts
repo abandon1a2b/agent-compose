@@ -41,3 +41,62 @@ export function createToolExecutor(tools: Tool[]) {
     }
   };
 }
+
+const selectorName = "select_tools";
+
+/** A tool selection lives for one pass through the model loop. */
+export function createToolSet(tools: Tool[], onDemand = false) {
+  if (!onDemand || !tools.length) {
+    const execute = createToolExecutor(tools);
+    return { step: () => ({ tools, execute }) };
+  }
+
+  const names = new Set(tools.map(({ name }) => name));
+  const selected = new Set<string>();
+  const selector: Tool = {
+    name: selectorName,
+    description:
+      "选择处理当前请求所需的工具。选中后在下一模型步骤获得参数定义。" +
+      tools.map(({ name, description }) => `\n${name}：${description}`).join(""),
+    parameters: {
+      type: "object",
+      properties: {
+        tools: {
+          type: "array",
+          minItems: 1,
+          uniqueItems: true,
+          items: { type: "string", enum: [...names] },
+        },
+      },
+      required: ["tools"],
+      additionalProperties: false,
+    },
+    execute(input) {
+      if (!input || typeof input !== "object" || Object.keys(input).length !== 1)
+        throw new Error("请提供需要加载的工具名称列表");
+      const { tools: requested } = input as { tools?: unknown };
+      if (
+        !Array.isArray(requested) || !requested.length ||
+        new Set(requested).size !== requested.length ||
+        requested.some((name) => typeof name !== "string" || !names.has(name))
+      ) throw new Error("工具名称无效或重复");
+      for (const name of requested) selected.add(name);
+      return { tools: [...selected] };
+    },
+  };
+  const execute = createToolExecutor([selector, ...tools]);
+  return {
+    step() {
+      const visible = [selector, ...tools.filter(({ name }) => selected.has(name))];
+      const visibleNames = new Set(visible.map(({ name }) => name));
+      return {
+        tools: visible,
+        async execute(call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
+          if (!visibleNames.has(call.name))
+            return { ok: false, error: `当前步骤未开放工具：${call.name}` };
+          return execute(call, signal);
+        },
+      };
+    },
+  };
+}

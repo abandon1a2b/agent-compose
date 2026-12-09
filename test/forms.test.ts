@@ -81,6 +81,13 @@ test("reject model defaults, arbitrary controls, duplicate or unsafe IDs", () =>
   ])
     assert.throws(() => parseFields(fs));
 });
+test("form field values use own properties even when a valid ID matches an inherited name", () => {
+  const dynamic = parseFields([
+    { id: "toString", type: "select", label: "选择", optionsKey: "choices" },
+  ]);
+  assert.deepEqual(validateValues(dynamic, {}), {});
+  assert.deepEqual(validateValues(dynamic, { toString: "value" }), { toString: "value" });
+});
 test("form submission remains structured, has no direct draft write or approval, and deduplicates concurrent requests", async () => {
   const { tasks, ui, card } = fixture();
   let calls = 0,

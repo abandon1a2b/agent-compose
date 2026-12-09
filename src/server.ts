@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import type { TaskManager, Preset } from "./tasks/index.ts";
 import {
   HttpError,
+  isChatRequestId,
   type ChatHandler,
   type ChatInput,
   type Tool,
@@ -23,7 +24,7 @@ function json(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
-async function readInput(request: IncomingMessage): Promise<ChatInput> {
+async function readJsonObject(request: IncomingMessage) {
   if (!request.headers["content-type"]?.startsWith("application/json")) {
     throw new HttpError(415, "请使用 application/json");
   }
@@ -40,10 +41,14 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
   } catch {
     throw new HttpError(400, "JSON 格式错误");
   }
-  if (!value || typeof value !== "object")
+  if (!value || typeof value !== "object" || Array.isArray(value))
     throw new HttpError(400, "请求必须是对象");
-  const { message, sessionId, compress, preset, stream, images } =
-    value as Record<string, unknown>;
+  return value as Record<string, unknown>;
+}
+
+async function readInput(request: IncomingMessage): Promise<ChatInput> {
+  const { message, sessionId, requestId, compress, preset, stream, images } =
+    await readJsonObject(request);
   if (
     typeof message !== "string" ||
     (!message.trim() && !(Array.isArray(images) && images.length)) ||
@@ -57,6 +62,8 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
   ) {
     throw new HttpError(400, "sessionId 格式错误");
   }
+  if (requestId !== undefined && !isChatRequestId(requestId))
+    throw new HttpError(400, "requestId 格式错误");
   if (compress !== undefined && typeof compress !== "boolean")
     throw new HttpError(400, "compress 必须是布尔值");
   if (
@@ -78,9 +85,21 @@ async function readInput(request: IncomingMessage): Promise<ChatInput> {
     stream: stream as boolean | undefined,
     message: message.trim() || "请查看这些图片",
     sessionId: sessionId as string | undefined,
+    requestId,
     compress: compress as boolean | undefined,
     preset: preset as Preset | undefined,
   };
+}
+
+function pageOptions(params: URLSearchParams) {
+  const cursor = params.get("before");
+  const before = cursor === null ? null : Number(cursor);
+  const limit = Number(params.get("limit") ?? "20");
+  if (before !== null && (!Number.isSafeInteger(before) || before < 1))
+    throw new HttpError(400, "before 必须是正整数");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+    throw new HttpError(400, "limit 必须介于 1 和 50 之间");
+  return { before, limit };
 }
 
 export function createHttpServer(
@@ -94,7 +113,7 @@ export function createHttpServer(
   uiPages?: ReadonlyMap<string, { contentType: string; read(): string }>,
 ) {
   return createServer(async (request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const { pathname: path, searchParams } = new URL(request.url ?? "/", "http://localhost");
     const assets: Record<string, [string, string]> = {
       "/": ["index.html", "text/html; charset=utf-8"],
       "/app.js": ["app.js", "text/javascript; charset=utf-8"],
@@ -124,6 +143,36 @@ export function createHttpServer(
       return json(response, 200, tasks?.definitions ?? []);
     if (request.method === "GET" && path === "/health") {
       return json(response, 200, { status: "ok", modelMode });
+    }
+    const sessionRoute = path.match(/^\/sessions\/([^/]+)\/(turns|title)$/);
+    if (tasks && (path === "/sessions" || sessionRoute)) {
+      response.setHeader("cache-control", "no-store");
+      try {
+        if (request.method === "GET" && path === "/sessions") {
+          const { before, limit } = pageOptions(searchParams);
+          return json(response, 200, tasks.store.listSessions(before, limit));
+        }
+        if (sessionRoute) {
+          const sessionId = decodeURIComponent(sessionRoute[1]);
+          if (!sessionId || sessionId.length > 100) throw new HttpError(400, "sessionId 格式错误");
+          if (request.method === "GET" && sessionRoute[2] === "turns") {
+            const { before, limit } = pageOptions(searchParams);
+            return json(response, 200, tasks.store.listTurns(sessionId, before, limit));
+          }
+          if (request.method === "PATCH" && sessionRoute[2] === "title") {
+            const { title } = await readJsonObject(request);
+            if (typeof title !== "string" || !title.trim() || title.trim().length > 100)
+              throw new HttpError(400, "title 必须是 1–100 字符的文本");
+            return json(response, 200, tasks.store.renameSession(sessionId, title.trim()));
+          }
+        }
+        return json(response, 404, { error: "接口不存在" });
+      } catch (error) {
+        if (error instanceof URIError) return json(response, 400, { error: "sessionId 格式错误" });
+        return json(response, error instanceof HttpError ? error.status : 500, {
+          error: error instanceof HttpError ? error.message : "会话操作失败",
+        });
+      }
     }
     if (request.method === "GET" && path === "/tools") {
       return json(
@@ -189,10 +238,36 @@ export function createHttpServer(
       return;
     }
     const interactionRoute = path.match(
-      /^\/interactions\/([a-zA-Z0-9-]+)\/(confirm|reply)$/,
+      /^\/interactions\/([a-zA-Z0-9-]+)\/(confirm|reply|options)$/,
     );
+    if (interactionRoute?.[2] === "options" && request.method === "GET" && interactions && tasks) {
+      const sessionId = searchParams.get("sessionId");
+      const fieldId = searchParams.get("fieldId");
+      if (!sessionId || sessionId.length > 100 || !fieldId || fieldId.length > 40)
+        return json(response, 400, { error: "缺少有效的 sessionId 或 fieldId" });
+      const disconnected = new AbortController();
+      response.on("close", () => {
+        if (!response.writableEnded) disconnected.abort();
+      });
+      const signal = AbortSignal.any([
+        disconnected.signal,
+        AbortSignal.timeout(runtime.requestTimeoutMs ?? 60000),
+      ]);
+      response.setHeader("cache-control", "no-store");
+      try {
+        const options = await interactions.formOptions(interactionRoute[1], sessionId, fieldId, tasks, signal);
+        return json(response, 200, { options });
+      } catch (error) {
+        if (response.destroyed) return;
+        if (signal.aborted) return json(response, 504, { error: "读取选项超时或中断" });
+        return json(response, error instanceof HttpError ? error.status : 500, {
+          error: error instanceof HttpError ? error.message : "读取选项失败",
+        });
+      }
+    }
     if (
       interactionRoute &&
+      interactionRoute[2] !== "options" &&
       request.method === "POST" &&
       interactions &&
       tasks
@@ -395,6 +470,7 @@ export function createHttpServer(
             emit({
               type: "error",
               status: error instanceof HttpError ? error.status : 500,
+              code: error instanceof HttpError ? error.code : undefined,
               message: signal.aborted
                 ? "请求已中断"
                 : error instanceof HttpError
@@ -415,6 +491,7 @@ export function createHttpServer(
       const status = error instanceof HttpError ? error.status : 500;
       json(response, status, {
         error: error instanceof HttpError ? error.message : "服务执行失败",
+        code: error instanceof HttpError ? error.code : undefined,
       });
     }
   });

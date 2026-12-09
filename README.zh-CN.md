@@ -65,6 +65,8 @@ runtime:
 ```
 
 通用的任务、表单、确认和工具执行接口保留在 `src/`，供其他应用按需组合。
+应用可以通过 `loadToolsOnDemand: true` 让模型按需加载工具定义，也可以在创建 `Interactions` 时注册动态表单选项。
+[查看配置和接口协议](docs/protocol.md)。
 
 ## 开发与测试
 
@@ -91,7 +93,9 @@ npm test
 本地示例默认写入 `data/agent-compose.sqlite`，可用 `SQLITE_PATH` 指定路径。
 一个 session 可以有多个 task，部分唯一索引保证至多一个当前任务。每个完成的 turn
 与最新模型上下文在同一事务提交。任务草稿、执行状态和结果单独持久化。
-服务重启后，客户端可用原 sessionId 继续对话。上传图片的原始文件仍在进程内缓存。
+服务重启后，客户端可用原 sessionId 继续对话，Web 页面也可以从服务端读取历史并修改会话标题。
+聊天请求可以携带 requestId，重发相同请求时复用已完成的轮次。[查看接口协议](docs/protocol.md)。
+上传图片的原始文件仍在进程内缓存。
 同一数据库按单个应用服务进程部署。执行器调用途中进程退出时，需核对执行结果后再处理 executing 任务。
 
 库调用方可以将 `new SqliteStore(path)` 作为第四个参数传给 `TaskManager`，

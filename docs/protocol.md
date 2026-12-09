@@ -15,6 +15,10 @@ Content-Type: application/json
 
 Optional fields: `sessionId` to continue a conversation, `images` containing uploaded image IDs, and `compress: true` to request a compaction attempt. Send the preset on the first turn; subsequent task changes can be handled by registered routing tools.
 
+Clients can send a globally unique `requestId` (a UUID is suitable). Retry with the same ID and input, including whether `sessionId` was supplied on the first attempt. A completed request returns its saved result, including the original session ID, even after a restart. A streaming replay sends a single `done` event. The `stream` flag does not affect request identity.
+
+Reusing an ID for different input returns `409 request_conflict`. If the original call is still running, retry after `409 session_busy`. A call that stopped before committing can run again with the same ID. This only deduplicates committed chat turns; tools with side effects need their own idempotency.
+
 With `stream: true`, the response is newline-delimited JSON (`application/x-ndjson`):
 
 ```json
@@ -28,6 +32,20 @@ With `stream: true`, the response is newline-delimited JSON (`application/x-ndjs
 The last example abbreviates the result. The actual response includes full compaction metrics and can include `task` and `textParts`. Waiting interactions may end with an empty `reply`; clients must render `interactions` too.
 
 Errors after streaming begins arrive as `{"type":"error","status":400,"message":"..."}`. Do not treat HTTP 200 alone as a successful completed turn. Without streaming, `/chat` returns a JSON result or a JSON error with the corresponding HTTP status.
+
+### On-demand tool definitions
+
+Set `loadToolsOnDemand: true` in application YAML to initially expose only the `select_tools` selector when tools are registered. Its description contains the available names and descriptions. The model calls it with `{"tools":["tool_name"]}`. Full parameter definitions are available in the next model step, and calls to unopened tools return an error. Selection counts toward the normal model-step and context budgets, and resets each turn and after a task handoff. Applications use eager tool definitions by default.
+
+## Session history
+
+| Endpoint | Result |
+| --- | --- |
+| `GET /sessions` | `{sessions, nextBefore}`. Most recently active first. Each entry includes `sessionId`, `title`, `turnCount` and `updatedAt`. |
+| `GET /sessions/:id/turns` | `{turns, nextBefore}`. Retrieves the latest page by default and orders that page oldest first. Each turn includes `seq`, `createdAt`, `requestId`, `replyToCardId`, `user: {text, images}` and `result`. |
+| `PATCH /sessions/:id/title` | Accepts `{"title":"新的标题"}` and returns `{sessionId, title}`. The default title comes from the first user message. |
+
+For either list, pass the page's `nextBefore` as `before` to fetch older records. A null cursor marks the end. The optional `limit` ranges from 1 to 50 and defaults to 20. The history exposes completed turns and returns only image IDs and names for uploaded images.
 
 ## Interactions
 
@@ -51,6 +69,26 @@ Content-Type: application/json
 ```
 
 The server validates against its stored definition and continues the same conversation with a structured user message. Invalid fields return `fieldErrors`; invalid JSON or session references are rejected. Repeated submissions with the same normalized answer reuse the result. A stale task revision requires a new form.
+
+### Dynamic form options
+
+A `select` or `multiselect` field may use `optionsKey` in place of the static `options` array. The key must be registered on the same `Interactions` instance used by the chat handler and HTTP server.
+
+```ts
+const interactions = new Interactions(runtime.interaction, {
+  available_modes: {
+    description: "Available synchronization modes",
+    load: ({ signal }) => {
+      signal.throwIfAborted();
+      return [{ value: "manual", label: "Manual" }];
+    },
+  },
+});
+```
+
+`GET /interactions/:id/options?sessionId=...&fieldId=...` returns `{options: [{value, label}]}` for the persisted form field. The provider receives the session ID and an abort signal and may return up to 100 options with distinct string values. A multiselect accepts up to eight values per submission.
+
+Clients display the labels and submit the values. The server checks new submissions against a fresh provider result and returns a field error if an option has changed. The Web client reloads the affected field's options. Provider failures return `503` and the request can be retried.
 
 ### Confirmation
 

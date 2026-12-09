@@ -6,6 +6,7 @@ export type ImageAttachment = {
   url: string;
   reference: string;
 };
+export const attachmentLabel = "\n附件引用（可用于草稿图片）：";
 const records = new Map<
   string,
   { bytes: Buffer; mime: string; name: string }

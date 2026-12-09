@@ -3,6 +3,7 @@ export { runLoop } from "./loop.ts";
 export { createHttpServer } from "./server.ts";
 export { TaskManager } from "./tasks/index.ts";
 export { Interactions } from "./interactions.ts";
+export type { FormOption, FormOptionProvider } from "./form-interaction.ts";
 export { createDeepSeekModel, loadModel } from "./model.ts";
 export type { Tool, Model, Message, ChatInput, ChatOutput } from "./types.ts";
 export type { TaskExecutor, ExecutionResult, Task } from "./tasks/index.ts";

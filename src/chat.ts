@@ -1,11 +1,12 @@
 import { defaultRole } from "./config/defaults.ts";
 import type { RuntimeConfig, ApplicationConfig } from "./config/index.ts";
 import { estimateInputTokens } from "./token-budget.ts";
-import { resolveImages } from "./images.ts";
+import { attachmentLabel, resolveImages } from "./images.ts";
 import { Interactions, type Card } from "./interactions.ts";
 import { TaskManager } from "./tasks/index.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { runLoop } from "./loop.ts";
+import { createToolSet } from "./tool-executor.ts";
 import {
   compactContext,
   contextMessages,
@@ -15,6 +16,7 @@ import {
 } from "./compression.ts";
 import {
   HttpError,
+  isChatRequestId,
   type ChatHandler,
   type Message,
   type Model,
@@ -57,15 +59,28 @@ export function createChatHandler(
       : "");
 
   return async (
-    { sessionId, message, compress, preset, images, formReply },
+    { sessionId, requestId, message, compress, preset, images, formReply },
     signal,
     emit,
   ) => {
-    const previous = sessionId ? tasks.store.session(sessionId) : undefined;
+    signal.throwIfAborted();
+    let id = sessionId;
+    if (requestId !== undefined) {
+      if (!isChatRequestId(requestId) || formReply)
+        throw new HttpError(400, "requestId 格式错误");
+      const fingerprint = createHash("sha256").update(JSON.stringify([
+        sessionId ?? null, message, compress ?? false, preset ?? null, images ?? [],
+      ])).digest("hex");
+      const request = tasks.store.claimChatRequest(requestId, fingerprint, sessionId);
+      if (request.output) return request.output;
+      id = request.sessionId;
+    }
+    const previous = id ? tasks.store.session(id) : undefined;
     if (sessionId && !previous)
-      throw new HttpError(404, "会话不存在或服务已重启");
-    const id = sessionId ?? randomUUID();
-    if (active.has(id)) throw new HttpError(409, "该会话正在回答，请等待完成");
+      throw new HttpError(404, "会话不存在");
+    id ??= randomUUID();
+    if (active.has(id))
+      throw new HttpError(409, "该会话正在回答，请等待完成", "session_busy");
     const session = previous ?? {
       context: { messages: [] },
       seq: 0,
@@ -76,11 +91,11 @@ export function createChatHandler(
       let task = tasks.ensure(id, preset);
       const startTaskId = task?.id;
       const cards: Card[] = [];
-      const availableTools = [
+      const availableTools = createToolSet([
         ...(task ? tasks.tools(id) : tools),
         ...tasks.routingTools(id),
         ...interactions.tools(id, tasks, (card) => cards.push(card)),
-      ];
+      ], app?.loadToolsOnDemand);
       const systemPrompt = instructions(task, id);
       const attached = resolveImages(images ?? []);
       const input: Message = {
@@ -88,7 +103,7 @@ export function createChatHandler(
         content:
           message +
           (attached.length
-            ? "\n附件引用（可用于草稿图片）：" +
+            ? attachmentLabel +
               JSON.stringify(
                 attached.map(({ name, reference }) => ({ name, reference })),
               )
@@ -103,7 +118,7 @@ export function createChatHandler(
             : session.context,
         systemPrompt,
         input,
-        tools: availableTools,
+        tools: availableTools.step().tools,
         signal,
         policy,
         force: compress,
@@ -133,10 +148,10 @@ export function createChatHandler(
         task = tasks.forSession(id);
         if (result.modelCalls >= maxSteps)
           throw new HttpError(422, "任务已切换，请继续提供内容");
-        const freshTools = [
+        const freshTools = createToolSet([
           ...(task ? tasks.tools(id) : tools),
           ...interactions.tools(id, tasks, (c) => cards.push(c)),
-        ];
+        ], app?.loadToolsOnDemand);
         compacted.conversation = { messages: [] };
         prepared = contextMessages(
           instructions(task, id) +
@@ -144,7 +159,7 @@ export function createChatHandler(
           compacted.conversation,
           input,
         );
-        const after = estimateInputTokens(prepared, freshTools);
+        const after = estimateInputTokens(prepared, freshTools.step().tools);
         Object.assign(compacted.info, {
           reason: "task_switched",
           afterInputTokens: after,
@@ -172,6 +187,7 @@ export function createChatHandler(
         };
       }
       // Commit only completed turns, so a failed request cannot leave dangling tool calls.
+      signal.throwIfAborted();
       const turn = result.messages.slice(prepared.length - 1);
       const output = {
         sessionId: id,
@@ -198,6 +214,7 @@ export function createChatHandler(
         beforeSwitch.length ? [...beforeSwitch, ...turn.slice(1)] : turn,
         output,
         formReply,
+        requestId,
       );
       return output;
     } finally {

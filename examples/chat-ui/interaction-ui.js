@@ -7,7 +7,7 @@ export function renderInteraction(
   const box = el("section", undefined, "interaction-card");
   box.append(el("strong", card.title));
   if (card.kind === "form") {
-    box.append(renderForm(card, { el, submitForm, save, isBusy }));
+    box.append(renderForm(card, { el, sessionId, submitForm, save, isBusy }));
     return box;
   }
   if (card.kind === "question") {

@@ -44,6 +44,7 @@
 
       <div class="composer-area">
         <div id="error" role="alert" hidden></div>
+        <button id="retry-chat" type="button" hidden>重试发送</button>
         <div id="attachments"></div>
         <form id="composer">
           <textarea
@@ -89,6 +90,12 @@
       <section>
         <h3>当前对话</h3>
         <p id="session-info" class="muted">尚未创建服务端会话</p>
+        <form id="rename-session" hidden>
+          <label for="session-title">会话标题</label>
+          <input id="session-title" required maxlength="100" />
+          <button id="rename-submit" type="submit">保存标题</button>
+          <span id="rename-status" role="status"></span>
+        </form>
         <div id="context-info"></div>
       </section>
       <section>
@@ -97,7 +104,7 @@
         <div id="tools-list"></div>
       </section>
       <p class="notice">
-        会话仅保存在服务端内存中，服务重启后请新建对话。浏览器记录仅用于恢复页面，不会冒充模型上下文。
+        对话保存在服务端，重启后可以继续。上传图片的预览在服务重启后失效。
       </p>
     </dialog>
   </body>

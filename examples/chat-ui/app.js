@@ -1,21 +1,43 @@
 import { renderInteraction } from "/interaction-ui.js";
 const $ = (id) => document.getElementById(id);
-const storageKey = "agent-harness-chats-v1";
+const storageKey = "agent-harness-chat-state-v2";
 let chats = [],
   selected,
   pending = null,
   registeredTools = [];
+let retryDraft, sessionBefore, loadingSessions = false;
+const formDrafts = {};
 let streamText = "";
 let attachments = [];
 let uploading = false;
 try {
-  chats = JSON.parse(sessionStorage.getItem(storageKey) || "[]");
-  if (!Array.isArray(chats)) chats = [];
+  const state = JSON.parse(sessionStorage.getItem(storageKey) || "{}");
+  selected = state.selected;
+  retryDraft = state.retryDraft;
+  Object.assign(formDrafts, state.formDrafts);
+  if (retryDraft && !retryDraft.body.sessionId) {
+    chats.push({
+      id: retryDraft.chatId,
+      title: [...retryDraft.body.message].slice(0, 25).join("") || "新对话",
+      messages: [],
+      preset: retryDraft.body.preset,
+    });
+  }
+  if (state.session && state.session.sessionId === selected)
+    chats.push({ ...state.session, id: selected, messages: [] });
 } catch {}
-selected = chats[0]?.id;
 function save() {
+  for (const message of current()?.messages ?? []) {
+    for (const card of message.result?.interactions ?? []) {
+      if (card.kind !== "form") continue;
+      if (card.status === "pending" && card.localValues) formDrafts[card.id] = card.localValues;
+      else delete formDrafts[card.id];
+    }
+  }
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify(chats));
+    const chat = current();
+    const session = chat?.sessionId ? { sessionId: chat.sessionId, title: chat.title } : undefined;
+    sessionStorage.setItem(storageKey, JSON.stringify({ selected, session, retryDraft, formDrafts }));
   } catch {}
 }
 function current() {
@@ -31,10 +53,118 @@ function error(text = "") {
   $("error").textContent = text;
   $("error").hidden = !text;
 }
+
+async function readJson(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? "请求失败");
+  return body;
+}
+
+function formSummary(fields, values) {
+  return fields
+    .filter(({ id }) => Object.hasOwn(values, id))
+    .map(({ id, label }) => {
+      const value = values[id];
+      return `${label}：${Array.isArray(value) ? value.join("、") : (value ?? "")}`;
+    })
+    .join("\n");
+}
+
+function restoreTurn({ user, result, replyToCardId }) {
+  let text = user.text;
+  if (replyToCardId) {
+    const { fields, values } = JSON.parse(text);
+    text = formSummary(fields, values);
+  }
+  for (const card of result.interactions ?? []) {
+    if (card.status === "pending") card.localValues = formDrafts[card.id];
+  }
+  return [
+    {
+      role: "user",
+      text,
+      images: user.images.map((file) => ({ ...file, path: "/images/" + encodeURIComponent(file.id) })),
+    },
+    { role: "assistant", text: result.textParts?.join("\n\n") || result.reply, result },
+  ];
+}
+
+async function loadTurns(chat, appendOlder = false) {
+  if (chat.loading) return;
+  chat.loading = true;
+  render();
+  try {
+    const cursor = appendOlder ? "?before=" + chat.turnBefore : "";
+    const page = await readJson(`/sessions/${encodeURIComponent(chat.sessionId)}/turns${cursor}`);
+    const messages = page.turns.flatMap(restoreTurn);
+    chat.messages = appendOlder ? [...messages, ...chat.messages] : messages;
+    chat.turnBefore = page.nextBefore;
+    chat.loaded = true;
+    if (retryDraft && page.turns.some((turn) => turn.requestId === retryDraft.requestId)) {
+      const draft = chats.find((item) => item.id === retryDraft.chatId && !item.sessionId);
+      if (draft) {
+        chats = chats.filter((item) => item !== draft);
+        if (selected === draft.id) selected = chat.id;
+      }
+      retryDraft = undefined;
+      save();
+    }
+  } catch (e) {
+    if (current() === chat) error(e.message);
+  } finally {
+    chat.loading = false;
+    render();
+  }
+}
+
+function selectChat(chat) {
+  const changed = selected !== chat.id;
+  selected = chat.id;
+  error();
+  if (changed) {
+    $("input").value = "";
+    $("compress").checked = false;
+    attachments = [];
+    renderAttachments();
+  }
+  save();
+  render();
+  $("sidebar").classList.remove("open");
+  if (chat.sessionId && !chat.loaded) {
+    void loadTurns(chat).then(() => {
+      if (current() === chat) $("conversation").scrollTop = $("conversation").scrollHeight;
+    });
+  } else $("conversation").scrollTop = $("conversation").scrollHeight;
+}
+
+async function loadSessions() {
+  if (loadingSessions) return;
+  loadingSessions = true;
+  render();
+  try {
+    const page = await readJson("/sessions" + (sessionBefore ? "?before=" + sessionBefore : ""));
+    for (const item of page.sessions) {
+      const cached = chats.find((chat) => chat.id === item.sessionId);
+      if (cached) cached.title = item.title;
+      else chats.push({ id: item.sessionId, sessionId: item.sessionId, title: item.title, messages: [] });
+    }
+    sessionBefore = page.nextBefore;
+    const chat = current();
+    if (chat?.sessionId && !chat.loaded && !pending) selectChat(chat);
+  } catch (e) {
+    error(e.message);
+  } finally {
+    loadingSessions = false;
+    render();
+  }
+}
+
 function render() {
   const chat = current();
-  document.body.classList.toggle("empty", !chat?.messages.length);
-  $("welcome").hidden = !!chat?.messages.length;
+  const showingChat = !!(chat?.messages.length || chat?.sessionId || chat?.loading);
+  document.body.classList.toggle("empty", !showingChat);
+  $("welcome").hidden = showingChat;
   $("history").replaceChildren();
   if (!chats.length)
     $("history").append(
@@ -46,16 +176,29 @@ function render() {
       item.title,
       item.id === selected ? "active" : "",
     );
-    button.disabled = !!pending;
-    button.onclick = () => {
-      selected = item.id;
-      error();
-      render();
-      $("sidebar").classList.remove("open");
-    };
+    button.disabled = !!pending || uploading;
+    button.onclick = () => selectChat(item);
     $("history").append(button);
   }
+  if (sessionBefore || loadingSessions) {
+    const more = el("button", loadingSessions ? "正在读取会话…" : "更多会话");
+    more.disabled = loadingSessions || !!pending;
+    more.onclick = () => void loadSessions();
+    $("history").append(more);
+  }
   $("messages").replaceChildren();
+  if (chat?.loading || chat?.turnBefore || (chat?.sessionId && !chat.loaded)) {
+    const more = el("button", chat.loading ? "正在读取消息…" : chat.turnBefore ? "更早的消息" : "重新读取消息");
+    more.disabled = !!pending || chat.loading;
+    more.onclick = async () => {
+      const conversation = $("conversation");
+      const previousHeight = conversation.scrollHeight;
+      const previousTop = conversation.scrollTop;
+      await loadTurns(chat, !!chat.turnBefore);
+      if (current() === chat) conversation.scrollTop = previousTop + conversation.scrollHeight - previousHeight;
+    };
+    $("messages").append(more);
+  }
   for (const message of chat?.messages ?? []) {
     const box = el("article", undefined, `message ${message.role}`);
     if (message.role === "assistant")
@@ -77,13 +220,7 @@ function render() {
           save,
           submitForm: (card, values) =>
             send(
-              card.fields
-                .filter((f) => values[f.id] !== undefined)
-                .map(
-                  (f) =>
-                    `${f.label}：${Array.isArray(values[f.id]) ? values[f.id].join("、") : (values[f.id] ?? "")}`,
-                )
-                .join("\n"),
+              formSummary(card.fields, values),
               undefined,
               {
                 card,
@@ -132,11 +269,13 @@ function render() {
   $("send").hidden = !!pending;
   $("stop").hidden = !pending;
   $("send").disabled =
-    uploading || (!$("input").value.trim() && !attachments.length);
-  $("new-chat").disabled = !!pending;
-  $("attach").disabled = !!pending || uploading;
+    uploading || !!chat?.loading || (!$("input").value.trim() && !attachments.length);
+  $("new-chat").disabled = !!pending || uploading;
+  $("attach").disabled = !!pending || uploading || !!chat?.loading;
   $("compress").disabled = !!pending;
+  $("retry-chat").hidden = !retryDraft || retryDraft.chatId !== selected || !!pending || !!chat?.loading;
   $("session-info").textContent = chat?.sessionId ?? "尚未创建服务端会话";
+  $("rename-session").hidden = !chat?.sessionId;
   $("context-info").replaceChildren();
   const info = chat?.messages.filter((m) => m.result).at(-1)
     ?.result.compression;
@@ -168,12 +307,12 @@ function render() {
   }
 }
 async function send(text, preset, formReply) {
-  if (pending || uploading || (!text.trim() && !attachments.length)) return;
+  if (pending || uploading || current()?.loading || (!formReply && !text.trim() && !attachments.length)) return;
   let chat = current();
   if (!chat) {
     chat = {
       id: crypto.randomUUID(),
-      title: text.slice(0, 25),
+      title: [...text.trim()].slice(0, 25).join("").trim() || "新对话",
       messages: [],
       preset,
     };
@@ -182,7 +321,26 @@ async function send(text, preset, formReply) {
   }
   const force = $("compress").checked;
   const sentImages = formReply ? [] : [...attachments];
+  const body = formReply
+    ? { sessionId: chat.sessionId, requestId: formReply.requestId, values: formReply.values, stream: true }
+    : {
+        sessionId: chat.sessionId,
+        message: text,
+        stream: true,
+        images: sentImages.map((file) => file.id),
+        compress: force,
+        preset: chat.sessionId ? undefined : chat.preset,
+      };
+  let isRetry = false;
+  if (!formReply) {
+    isRetry = retryDraft?.chatId === chat.id && JSON.stringify(retryDraft.body) === JSON.stringify(body);
+    const requestId = isRetry ? retryDraft.requestId : crypto.randomUUID();
+    retryDraft = { chatId: chat.id, requestId, body: { ...body }, images: sentImages };
+    body.requestId = requestId;
+    if (isRetry) chat.messages = chat.messages.filter((message) => message.requestId !== requestId);
+  }
   const userEntry = { role: "user", text, images: sentImages };
+  if (!formReply) userEntry.requestId = body.requestId;
   chat.messages.push(userEntry);
   if (!formReply) attachments = [];
   renderAttachments();
@@ -203,23 +361,7 @@ async function send(text, preset, formReply) {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          formReply
-            ? {
-                sessionId: chat.sessionId,
-                requestId: formReply.requestId,
-                values: formReply.values,
-                stream: true,
-              }
-            : {
-                sessionId: chat.sessionId,
-                message: text,
-                stream: true,
-                images: sentImages.map((file) => file.id),
-                compress: force,
-                preset: chat.sessionId ? undefined : chat.preset,
-              },
-        ),
+        body: JSON.stringify(body),
         signal: pending.signal,
       },
     );
@@ -276,7 +418,17 @@ async function send(text, preset, formReply) {
       reader.releaseLock();
     }
     if (!result) throw new Error("响应流中断，本轮未确认完成");
+    const needsHistory = isRetry || (chat.sessionId && !chat.loaded);
+    const cached = chats.find((item) => item !== chat && item.sessionId === result.sessionId);
+    if (!chat.sessionId) {
+      chat.title = cached?.title ?? [...(text.trim() || "请查看这些图片")].slice(0, 25).join("").trim();
+    }
     chat.sessionId = result.sessionId;
+    chat.id = result.sessionId;
+    chat.loaded = true;
+    selected = chat.id;
+    chats = [chat, ...chats.filter((item) => item !== chat && item !== cached)];
+    if (!formReply) retryDraft = undefined;
     if (formReply) {
       formReply.card.status = "completed";
       formReply.card.values = formReply.values;
@@ -287,35 +439,36 @@ async function send(text, preset, formReply) {
       text: result.textParts?.join("\n\n") || result.reply,
       result,
     });
+    if (needsHistory) await loadTurns(chat);
     $("compress").checked = false;
-    $("status").textContent = "回答已完成 · 会话仅存于服务端内存";
+    $("status").textContent = "回答已完成 · 已保存到会话历史";
   } catch (e) {
     const message =
       e.name === "AbortError"
-        ? "已停止等待，服务端收到断开信号；可继续发送消息。"
-        : e.status === 404
-          ? "服务端会话已失效（可能已重启）。请点击「新对话」重新开始。"
-          : e.message;
+        ? "已停止等待。可以重试同一条消息。"
+        : e.message;
     if (formReply) {
       formReply.card.fieldErrors = e.fieldErrors ?? {};
       formReply.card.formError = message;
+      for (const id of Object.keys(formReply.card.fieldErrors)) {
+        if (formReply.card.optionLoads) delete formReply.card.optionLoads[id];
+      }
       if (
         ["stale_interaction", "interaction_already_answered"].includes(e.code)
       )
         formReply.card.status = "expired";
-      if (e.fieldErrors)
-        chat.messages = chat.messages.filter((m) => m !== userEntry);
-    }
-    if (!e.fieldErrors)
+      chat.messages = chat.messages.filter((m) => m !== userEntry);
+    } else {
       chat.messages.push({
         role: "failed",
         text: message + (streamText ? "\n未完成的输出：" + streamText : ""),
+        requestId: body.requestId,
       });
-    error(message);
-    if (!formReply) {
+      if (e.code === "request_conflict") retryDraft = undefined;
       $("input").value = text;
       attachments = sentImages;
     }
+    error(message);
     renderAttachments();
   } finally {
     pending = null;
@@ -331,7 +484,7 @@ $("composer").onsubmit = (e) => {
 };
 $("input").oninput = () => {
   $("send").disabled =
-    uploading || (!$("input").value.trim() && !attachments.length);
+    uploading || !!current()?.loading || (!$("input").value.trim() && !attachments.length);
 };
 $("input").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -340,6 +493,13 @@ $("input").onkeydown = (e) => {
   }
 };
 $("stop").onclick = () => pending?.abort();
+$("retry-chat").onclick = () => {
+  if (!retryDraft || retryDraft.chatId !== selected) return;
+  const { body, images } = retryDraft;
+  $("compress").checked = body.compress;
+  attachments = images;
+  void send(body.message);
+};
 $("new-chat").onclick = () => {
   selected = undefined;
   error();
@@ -348,6 +508,7 @@ $("new-chat").onclick = () => {
   attachments = [];
   renderAttachments();
   $("sidebar").classList.remove("open");
+  save();
   render();
   $("input").focus();
 };
@@ -358,6 +519,8 @@ $("tools-dialog").onclick = (e) => {
   if (e.target === $("tools-dialog")) $("tools-dialog").close();
 };
 $("open-tools").onclick = async () => {
+  $("session-title").value = current()?.title ?? "";
+  $("rename-status").textContent = "";
   $("tools-dialog").showModal();
   $("tools-list").replaceChildren(el("p", "正在读取工具列表…", "muted"));
   try {
@@ -384,7 +547,30 @@ $("open-tools").onclick = async () => {
     $("tools-list").replaceChildren(el("p", e.message));
   }
 };
-render();
+$("rename-session").onsubmit = async (event) => {
+  event.preventDefault();
+  const chat = current();
+  if (!chat?.sessionId) return;
+  const button = $("rename-submit");
+  button.disabled = true;
+  try {
+    const result = await readJson(`/sessions/${encodeURIComponent(chat.sessionId)}/title`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: $("session-title").value.trim() }),
+    });
+    chat.title = result.title;
+    $("session-title").value = result.title;
+    $("rename-status").textContent = "标题已保存";
+    save();
+    render();
+  } catch (e) {
+    $("rename-status").textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+void loadSessions();
 fetch("/health")
   .then(async (response) => {
     if (!response.ok) throw new Error();
@@ -418,7 +604,7 @@ function renderAttachments() {
     box.append(item);
   }
   $("send").disabled =
-    uploading || (!$("input").value.trim() && !attachments.length);
+    uploading || !!current()?.loading || (!$("input").value.trim() && !attachments.length);
 }
 $("attach").onclick = () => $("file-input").click();
 $("file-input").onchange = () => {
@@ -440,7 +626,7 @@ async function uploadFiles(files) {
     return;
   }
   uploading = true;
-  $("attach").disabled = true;
+  render();
   renderAttachments();
   try {
     for (const file of files) {
@@ -461,7 +647,7 @@ async function uploadFiles(files) {
     error(e.message);
   } finally {
     uploading = false;
-    $("attach").disabled = false;
+    render();
     renderAttachments();
   }
 }

@@ -23,6 +23,7 @@ export type ApplicationConfig = {
   role: string;
   subject: { id: string; name: string };
   summaryPrompt?: string;
+  loadToolsOnDemand?: boolean;
   scope?: { mode: "prompt"; allowedTopics: string[]; outOfScopeReply: string };
   taskSwitching: { enabled: boolean; previousTask: "pause"; reuseDraft: "ask" };
   suggestions?: { label: string; prompt: string }[];
@@ -122,6 +123,7 @@ export function validateConfig(
       "id",
       "role",
       "summaryPrompt",
+      "loadToolsOnDemand",
       "subject",
       "scope",
       "taskSwitching",
@@ -143,6 +145,8 @@ export function validateConfig(
   text(app.id, "id");
   text(app.role, "role");
   if (app.summaryPrompt !== undefined) text(app.summaryPrompt, "summaryPrompt");
+  if (app.loadToolsOnDemand !== undefined && typeof app.loadToolsOnDemand !== "boolean")
+    throw new Error("loadToolsOnDemand 必须是布尔值");
   app = {subject: {id: "local", name: "本地用户"}, taskSwitching: {enabled: false, previousTask: "pause", reuseDraft: "ask"}, ...app};
   keys(app.subject, ["id", "name"], "subject");
   text(app.subject.id, "subject.id");

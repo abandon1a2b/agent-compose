@@ -63,7 +63,7 @@ Mock mode supports basic text and history checks. It does not replace a real mod
 
 ### Try it
 
-Send a message, then ask the assistant to recall your previous message. The default app starts with no registered tools, tasks or interaction cards.
+Send a message, then ask the assistant to recall your previous message. To try the `submit_profile` tool, open the [showcase list](http://127.0.0.1:4318/profiles) for the fixed sample or choose the sample-data suggestion in Mock mode. The tool saves a draft. Open the preview to confirm publication. The published page stays visible while new edits are in draft, and user-created pages are stored in local SQLite.
 
 ## Architecture
 

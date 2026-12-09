@@ -17,14 +17,14 @@ import {
   type Tool,
 } from "./types.ts";
 
-function json(response: ServerResponse, status: number, body: unknown) {
+export function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
   });
   response.end(JSON.stringify(body));
 }
 
-async function readJsonObject(request: IncomingMessage) {
+export async function readJsonObject(request: IncomingMessage) {
   if (!request.headers["content-type"]?.startsWith("application/json")) {
     throw new HttpError(415, "请使用 application/json");
   }
@@ -109,11 +109,26 @@ export function createHttpServer(
   tasks?: TaskManager,
   interactions?: Interactions,
   uiRoot?: URL,
-  runtime: { requestTimeoutMs?: number } = {},
+  runtime: {
+    requestTimeoutMs?: number;
+    handleRoute?: (request: IncomingMessage, response: ServerResponse, url: URL) => boolean | Promise<boolean>;
+  } = {},
   uiPages?: ReadonlyMap<string, { contentType: string; read(): string }>,
 ) {
   return createServer(async (request, response) => {
-    const { pathname: path, searchParams } = new URL(request.url ?? "/", "http://localhost");
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const { pathname: path, searchParams } = url;
+    if (runtime.handleRoute) {
+      try {
+        if (await runtime.handleRoute(request, response, url)) return;
+      } catch (error) {
+        if (response.destroyed) return;
+        if (response.headersSent) return response.destroy();
+        return json(response, error instanceof HttpError ? error.status : 500, {
+          error: error instanceof HttpError ? error.message : "应用请求失败",
+        });
+      }
+    }
     const assets: Record<string, [string, string]> = {
       "/": ["index.html", "text/html; charset=utf-8"],
       "/app.js": ["app.js", "text/javascript; charset=utf-8"],

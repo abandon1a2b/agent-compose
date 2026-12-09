@@ -6,9 +6,9 @@ import { TaskManager } from "../src/tasks/index.ts";
 import { createChatHandler } from "../src/chat.ts";
 import { loadModel } from "../src/model.ts";
 import { createHttpServer } from "../src/server.ts";
-import type { Tool } from "../src/types.ts";
-
 import { SqliteStore } from "../src/storage.ts";
+import { buildHarnessInventory } from "./harness-inventory.ts";
+import { createProfileApp, profileInstructions, profileSuggestion, withProfileMock } from "./profiles/app.ts";
 
 const config = loadConfig(
   process.env.HARNESS_RUNTIME_CONFIG ??
@@ -26,40 +26,60 @@ const { mode, model } = loadModel({
 });
 const sqlitePath = process.env.SQLITE_PATH ?? "data/agent-compose.sqlite";
 mkdirSync(dirname(sqlitePath), { recursive: true });
+const store = new SqliteStore(sqlitePath);
+const uiRoot = new URL("./chat-ui/dist/", import.meta.url);
+const serveUi = process.env.SERVE_DEMO_UI !== "false";
+const profiles = createProfileApp(store, serveUi ? uiRoot : undefined);
+const demoProfiles = config.application.id === "chat";
+const app = demoProfiles
+  ? { ...config.application, role: config.application.role + "\n" + profileInstructions }
+  : config.application;
 const tasks = new TaskManager(
   undefined,
-  config.application.presets,
+  app.presets,
   {
-    switching: config.application.taskSwitching.enabled,
+    switching: app.taskSwitching.enabled,
     configVersion: config.version,
-    subject: config.application.subject,
+    subject: app.subject,
   },
-  new SqliteStore(sqlitePath),
+  store,
 );
-const tools: Tool[] = [];
+const tools = demoProfiles ? [profiles.tool] : [];
 const interactions = new Interactions(config.runtime.interaction);
-const uiRoot = new URL("./chat-ui/dist/", import.meta.url);
+const chat = createChatHandler(
+  mode === "mock" && demoProfiles ? withProfileMock(model) : model,
+  tools,
+  config.runtime.compression,
+  tasks,
+  interactions,
+  { runtime: config.runtime, application: app },
+);
+let inventoryJson: string | undefined;
 const server = createHttpServer(
-  createChatHandler(
-    model,
-    tools,
-    config.runtime.compression,
-    tasks,
-    interactions,
-    { runtime: config.runtime, application: config.application },
-  ),
+  profiles.wrapChat(chat),
   mode,
   tools,
   tasks,
   interactions,
-  process.env.SERVE_DEMO_UI === "false"
-    ? undefined
-    : uiRoot,
-  config.runtime,
+  serveUi ? uiRoot : undefined,
+  { ...config.runtime, handleRoute: profiles.handleRoute },
   new Map([
+    ["/harness", {
+      contentType: "text/html; charset=utf-8",
+      read: () => readFileSync(new URL("index.html", uiRoot), "utf8"),
+    }],
+    ["/harness/inventory.json", {
+      contentType: "application/json; charset=utf-8",
+      read: () => inventoryJson ??= JSON.stringify(
+        buildHarnessInventory(app, config.runtime, config.version, tools, interactions),
+      ),
+    }],
     ["/suggestions.json", {
       contentType: "application/json; charset=utf-8",
-      read: () => JSON.stringify(config.application.suggestions ?? []),
+      read: () => JSON.stringify([
+        ...(app.suggestions ?? []),
+        ...(demoProfiles ? [profileSuggestion] : []),
+      ]),
     }],
     ["/settings", {
       contentType: "text/html; charset=utf-8",
@@ -68,7 +88,7 @@ const server = createHttpServer(
     ["/settings/scope.json", {
       contentType: "application/json; charset=utf-8",
       read: () => {
-        const { role, scope, taskSwitching, presets } = config.application;
+        const { role, scope, taskSwitching, presets } = app;
         return JSON.stringify({
           role, scope, taskSwitching,
           presets: presets.map(({ title, instructions, confirmationRequired, fields }) => ({

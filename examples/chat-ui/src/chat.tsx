@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowUp, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
+  ArrowUp, ArrowUpRight, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
   MessageSquare, PanelLeftOpen, Paperclip, Plus, Settings2, Square, X,
 } from "lucide-react";
 import type { CompressionInfo } from "../../../src/compression.ts";
@@ -52,6 +52,8 @@ function SessionList({ chat, onSelect }: { chat: Chat; onSelect: (id?: string) =
         </Button>}
       </nav>
       <div className="sidebar-footer">
+        <Button variant="ghost" size="sm" className="history-item" asChild><a href="/profiles" target="_blank" rel="noopener"><FileText />个人展示页</a></Button>
+        <Button variant="ghost" size="sm" className="history-item" asChild><a href="/harness" target="_blank" rel="noopener"><Braces />提示词与工具</a></Button>
         <Button variant="ghost" size="sm" className="history-item" asChild><a href="/settings" target="_blank" rel="noopener"><Settings2 />助手工作范围</a></Button>
       </div>
     </div>
@@ -61,12 +63,18 @@ function SessionList({ chat, onSelect }: { chat: Chat; onSelect: (id?: string) =
 function RenderMessage({ message, chat }: { message: Message; chat: Chat }) {
   const assistant = message.role === "assistant";
   const result = message.result;
+  const profilePreview = result?.toolCalls.some(({ name, ok }) => name === "submit_profile" && ok)
+    ? message.text.match(/\/profiles\/[a-zA-Z0-9-]{1,36}\?preview=1(?![a-zA-Z0-9&])/u)?.[0]
+    : undefined;
   return (
     <article className={cn("message", assistant ? "assistant-message" : "user-message")}>
       {assistant && <BrandMark className="message-mark" />}
       <div className="message-body">
         {assistant && <h2 className="message-author">Harness</h2>}
         {message.text && <div className="message-copy">{message.text}</div>}
+        {profilePreview && <Button asChild variant="outline" size="sm" className="mt-3">
+          <a href={profilePreview} target="_blank" rel="noopener">预览展示页<ArrowUpRight /></a>
+        </Button>}
         {!!message.images?.length && <div className="message-images">
           {message.images.map((file) => <img key={file.id} loading="lazy" src={file.path} alt={file.name} />)}
         </div>}
@@ -116,7 +124,7 @@ function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo })
       setOpen(value);
       if (value) { setTitle(chat.session?.title ?? ""); setFeedback(""); }
     }}>
-      <DialogTrigger asChild><Button variant="outline" size="sm" className="inspector-trigger" aria-label="工具与上下文"><Braces /><span>工具与上下文</span></Button></DialogTrigger>
+      <DialogTrigger asChild><Button variant="outline" size="sm" className="inspector-trigger shadow-none" aria-label="工具与上下文"><Braces /><span>工具与上下文</span></Button></DialogTrigger>
       <DialogContent className="max-h-[min(85dvh,640px)] overflow-auto rounded-2xl sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>工具与上下文</DialogTitle>
@@ -157,13 +165,16 @@ function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo })
               </Collapsible>)}
           </TabsContent>
         </Tabs>
+        <Button asChild variant="outline" size="sm" className="justify-self-start">
+          <a href="/harness" target="_blank" rel="noopener">查看提示词与工具详情<ArrowUpRight /></a>
+        </Button>
       </DialogContent>
     </Dialog>
   );
 }
 
-export function ChatPage() {
-  const chat = useChat();
+export function ChatPage({ profileEntry }: { profileEntry?: string }) {
+  const chat = useChat(profileEntry);
   const [mobileOpen, setMobileOpen] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);

@@ -73,7 +73,19 @@
 .header-end { flex: none; }
 .header-start > h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 650; }
 button.mobile-menu { display: none; }
-.connection { gap: 6px; height: 26px; padding: 0 9px; background: var(--card); color: var(--muted-foreground); }
+.header-end :is(.connection, .inspector-trigger) {
+  height: 34px;
+  gap: 7px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+}
+.header-end .inspector-trigger:hover { background: var(--accent); }
+.inspector-trigger > svg { width: 15px; height: 15px; }
+.connection { color: var(--muted-foreground); }
 .connection-dot { width: 6px; height: 6px; border-radius: 50%; background: #8694a8; }
 .connection-dot.mock, .connection-dot.deepseek { background: #398461; }
 .connection-dot.offline { background: var(--color-destructive); }
@@ -143,6 +155,7 @@ div.mobile-drawer { width: min(86vw, 290px); height: 100dvh; max-width: none; ga
   button.mobile-menu { display: inline-flex; }
   .app-header { min-height: 57px; padding: 0 12px; }
   .header-start, .header-end { gap: 7px; }
+  .header-end .inspector-trigger { width: 34px; padding-inline: 0; }
   .inspector-trigger span { display: none; }
   .composer-area { padding: 0 12px 10px; }
   .conversation-inner { padding: 22px 13px 19px; }

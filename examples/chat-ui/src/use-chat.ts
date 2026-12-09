@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Card } from "../../../src/interactions.ts";
 import type { ChatEvent } from "../../../src/types.ts";
+import type { ProfileDetail } from "../../profiles/content.ts";
 import {
   ApiError, api, assistantMessage, formSummary, jsonRequest, streamChat, turnMessages,
   type ChatRequest, type FormValues, type Image, type Message, type Retry, type Session, type Turn,
@@ -17,14 +18,16 @@ function readBrowserState(): { session?: Session; retryDraft?: Retry; formDrafts
   }
 }
 
-export function useChat() {
+export function useChat(profileEntry?: string) {
   const [initial] = useState(readBrowserState);
-  const initialRetry = initial.retryDraft?.body.sessionId === initial.session?.sessionId
+  const initialSession = profileEntry ? undefined : initial.session;
+  const initialRetry = !profileEntry && initial.retryDraft?.body.sessionId === initialSession?.sessionId
     ? initial.retryDraft : undefined;
-  const [sessions, setSessions] = useState<Session[]>(initial.session ? [initial.session] : []);
-  const [sessionId, setSessionId] = useState(initial.session?.sessionId);
+  const [sessions, setSessions] = useState<Session[]>(initialSession ? [initialSession] : []);
+  const [sessionId, setSessionId] = useState(initialSession?.sessionId);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState(initialRetry?.body.message ?? "");
+  const [draft, setDraft] = useState(profileEntry === "new"
+    ? "请帮我创建个人展示页。我的资料：" : initialRetry?.body.message ?? "");
   const [images, setImages] = useState<Image[]>(initialRetry?.images ?? []);
   const [compress, setCompress] = useState(initialRetry?.body.compress ?? false);
   const [error, setError] = useState("");
@@ -112,7 +115,19 @@ export function useChat() {
 
   useEffect(() => {
     void loadSessions();
-    if (initial.session) void loadTurns(initial.session.sessionId);
+    if (initialSession) void loadTurns(initialSession.sessionId);
+    if (profileEntry && profileEntry !== "new") {
+      void api<ProfileDetail>(`/api/profiles/${encodeURIComponent(profileEntry)}`).then(
+        (page) => {
+          if (page.sample) return;
+          setDraft((current) => current || (
+            `请修改展示页 ${page.id} 的第 ${page.revision} 版。保留我没有要求调整的资料。\n` +
+            `当前草稿：${JSON.stringify(page.draft)}\n\n修改要求：`
+          ));
+        },
+        (error: Error) => setError(error.message),
+      );
+    }
     void api<{ modelMode: string }>("/health").then(
       ({ modelMode }) => setHealth(modelMode === "deepseek" ? "deepseek" : "mock"),
       () => setHealth("offline"),

@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Braces, Check, ChevronDown, ChevronRight, Copy, FileText, LoaderCircle, Search } from "lucide-react";
+import { Braces, Check, ChevronDown, ChevronRight, Copy, FileText, LoaderCircle, Search } from "lucide-react";
 import type { HarnessInventory } from "../../harness-inventory.ts";
 import { api } from "./api";
-import { BrandMark } from "./chat";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
@@ -116,13 +115,16 @@ function ToolDetail({ tool, stopOnAwaitingUser }: { tool: Tool; stopOnAwaitingUs
   </article>;
 }
 
-export function HarnessPage() {
+export function HarnessPage({ href, visible, onNavigate }: {
+  href: string; visible: boolean; onNavigate: (href: string) => void;
+}) {
   const [inventory, setInventory] = useState<HarnessInventory>();
   const [error, setError] = useState("");
-  const [view, setView] = useState<View>(() => new URLSearchParams(location.search).get("view") === "tools" ? "tools" : "prompts");
-  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(location.search).get("item"));
-  const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("");
+  const url = new URL(href, location.origin);
+  const view: View = url.searchParams.get("view") === "tools" ? "tools" : "prompts";
+  const selectedId = url.searchParams.get("item");
+  const [filter, setFilter] = useState({ view, query: "", group: "" });
+  const { query, group } = filter.view === view ? filter : { query: "", group: "" };
   const entries = inventory?.[view] ?? [];
   const groups = [...new Set(entries.map((entry) => entry.group))];
   const term = query.trim().toLocaleLowerCase();
@@ -136,7 +138,6 @@ export function HarnessPage() {
   const unit = view === "tools" ? "个工具" : "段提示词";
 
   useEffect(() => {
-    document.title = "提示词与工具 · Harness";
     const controller = new AbortController();
     void api<HarnessInventory>("/harness/inventory.json", { signal: controller.signal }).then(
       setInventory, () => { if (!controller.signal.aborted) setError("清单读取失败，请刷新重试。"); },
@@ -145,26 +146,21 @@ export function HarnessPage() {
   }, []);
 
   function updateUrl(nextView: View, id?: string) {
-    const url = new URL(location.href);
     if (nextView === "tools") url.searchParams.set("view", nextView);
     else url.searchParams.delete("view");
     if (id) url.searchParams.set("item", id);
     else url.searchParams.delete("item");
-    history.replaceState(null, "", url);
+    onNavigate(url.pathname + url.search);
   }
 
-  return <main className="inventory-page">
+  return <section className="inventory-page" hidden={!visible} aria-label="提示词与工具">
     <Tabs className="gap-0" value={view} onValueChange={(value) => {
       const nextView = value as View;
-      setView(nextView);
-      setSelectedId(null);
-      setQuery("");
-      setGroup("");
+      setFilter({ view: nextView, query: "", group: "" });
       updateUrl(nextView);
     }}>
       <header className="inventory-top">
         <div className="inventory-toolbar">
-          <div className="inventory-title"><BrandMark /><h1>提示词与工具</h1></div>
           <TabsList aria-label="清单类型" className="inventory-tabs">
             <TabsTrigger value="prompts" disabled={!inventory}><FileText />提示词<span>{inventory?.prompts.length}</span></TabsTrigger>
             <TabsTrigger value="tools" disabled={!inventory}><Braces />工具<span>{inventory?.tools.length}</span></TabsTrigger>
@@ -172,7 +168,6 @@ export function HarnessPage() {
           {inventory && <p className="inventory-config">
             <code title={`配置版本 ${inventory.version}`}>{inventory.application}</code> · 每轮最多 {inventory.maxModelSteps} 步
           </p>}
-          <Button variant="ghost" size="sm" className="inventory-back" asChild><a href="/"><ArrowLeft />返回对话</a></Button>
         </div>
       </header>
       {error ? <p role="alert" className="inventory-status text-destructive">{error}</p> :
@@ -184,9 +179,10 @@ export function HarnessPage() {
               <Search aria-hidden="true" />
               <Input type="search" value={query} aria-label={`搜索${view === "tools" ? "工具" : "提示词"}`}
                 placeholder={view === "tools" ? "搜索工具名或描述" : "搜索标题或调用点"}
-                onChange={(event) => setQuery(event.target.value)} />
+                onChange={(event) => setFilter({ view, query: event.target.value, group })} />
             </div>
-            {groups.length > 1 && <select value={group} aria-label="筛选分组" onChange={(event) => setGroup(event.target.value)}>
+            {groups.length > 1 && <select value={group} aria-label="筛选分组"
+              onChange={(event) => setFilter({ view, query, group: event.target.value })}>
               <option value="">全部分组</option>
               {groups.map((name) => <option key={name}>{name}</option>)}
             </select>}
@@ -200,10 +196,7 @@ export function HarnessPage() {
                 <h3>{name}</h3>
                 {items.map((entry) => <button key={entry.id} type="button"
                   aria-current={entry.id === selected?.id ? "true" : undefined}
-                  onClick={() => {
-                    setSelectedId(entry.id);
-                    updateUrl(view, entry.id);
-                  }}>
+                  onClick={() => updateUrl(view, entry.id)}>
                   <span>
                     {"title" in entry ? <><strong>{entry.title}</strong><code>{entry.id}</code></> : <code>{entry.id}</code>}
                   </span>
@@ -220,5 +213,5 @@ export function HarnessPage() {
         </section>
       </TabsContent>}
     </Tabs>
-  </main>;
+  </section>;
 }

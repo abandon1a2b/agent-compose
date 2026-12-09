@@ -68,11 +68,12 @@
 
 .chat-main, .chat-flow { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .chat-flow { flex: 1; }
+.chat-flow[hidden] { display: none; }
 .app-header { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 12px; min-height: 68px; padding: 0 27px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--card), var(--background)); }
 .header-start, .header-end { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .header-end { flex: none; }
 .header-start > h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 650; }
-button.mobile-menu { display: none; }
+button.mobile-menu, a.mobile-inventory-link { display: none; }
 .header-end :is(.connection, .inspector-trigger) {
   height: 34px;
   gap: 7px;
@@ -153,6 +154,7 @@ div.mobile-drawer { width: min(86vw, 290px); height: 100dvh; max-width: none; ga
   .sidebar-desktop { display: none; }
   .chat-main { width: 100%; }
   button.mobile-menu { display: inline-flex; }
+  a.mobile-inventory-link { display: inline-flex; width: 34px; height: 34px; }
   .app-header { min-height: 57px; padding: 0 12px; }
   .header-start, .header-end { gap: 7px; }
   .header-end .inspector-trigger { width: 34px; padding-inline: 0; }

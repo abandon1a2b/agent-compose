@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import {
-  ArrowUp, ArrowUpRight, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
+  ArrowLeft, ArrowUp, ArrowUpRight, BookOpen, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
   MessageSquare, PanelLeftOpen, Paperclip, Plus, Settings2, Square, X,
 } from "lucide-react";
 import type { CompressionInfo } from "../../../src/compression.ts";
@@ -15,10 +15,16 @@ import { Switch } from "./components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { Textarea } from "./components/ui/textarea";
 import { Interaction } from "./interaction";
+import { HarnessPage } from "./harness";
 import { useChat } from "./use-chat";
 import { cn } from "./utils";
 
 type Chat = ReturnType<typeof useChat>;
+type WorkspaceNavigation = {
+  href: string;
+  inventory: boolean;
+  onLink: (event: MouseEvent<HTMLAnchorElement>) => void;
+};
 
 export function BrandMark({ className }: { className?: string }) {
   return <span className={cn("brand-mark", className)} aria-hidden="true">
@@ -26,18 +32,23 @@ export function BrandMark({ className }: { className?: string }) {
   </span>;
 }
 
-function SessionList({ chat, onSelect }: { chat: Chat; onSelect: (id?: string) => void }) {
+function SessionList({ chat, onSelect, navigation }: {
+  chat: Chat; onSelect: (id?: string) => void; navigation: WorkspaceNavigation;
+}) {
   return (
     <div className="sidebar-body">
-      <a className="brand" href="/"><BrandMark /><span>Harness</span></a>
+      <a className="brand" href={navigation.inventory ? navigation.href : "/"}
+        onClick={navigation.inventory ? navigation.onLink : undefined}><BrandMark /><span>Harness</span></a>
       <Button className="new-session" variant="outline" disabled={!!chat.pending || chat.uploading} onClick={() => onSelect()}>
         <Plus />新对话
       </Button>
       <div className="history-label"><History />会话历史</div>
       <nav className="history-list" aria-label="会话历史">
         {chat.sessions.map((item) => (
-          <Button key={item.sessionId} variant="ghost" size="sm" className={cn("history-item", item.sessionId === chat.sessionId && "history-active")}
-            disabled={!!chat.pending || chat.uploading} aria-current={item.sessionId === chat.sessionId ? "page" : undefined}
+          <Button key={item.sessionId} variant="ghost" size="sm"
+            className={cn("history-item", !navigation.inventory && item.sessionId === chat.sessionId && "history-active")}
+            disabled={(!!chat.pending || chat.uploading) && (!navigation.inventory || item.sessionId !== chat.sessionId)}
+            aria-current={!navigation.inventory && item.sessionId === chat.sessionId ? "page" : undefined}
             onClick={() => onSelect(item.sessionId)}>
             <MessageSquare /><span>{item.title}</span>
           </Button>
@@ -53,7 +64,11 @@ function SessionList({ chat, onSelect }: { chat: Chat; onSelect: (id?: string) =
       </nav>
       <div className="sidebar-footer">
         <Button variant="ghost" size="sm" className="history-item" asChild><a href="/profiles" target="_blank" rel="noopener"><FileText />个人展示页</a></Button>
-        <Button variant="ghost" size="sm" className="history-item" asChild><a href="/harness" target="_blank" rel="noopener"><Braces />提示词与工具</a></Button>
+        <Button variant="ghost" size="sm" className={cn("history-item", navigation.inventory && "history-active")} asChild>
+          <a href={navigation.href} onClick={navigation.onLink}>
+            {navigation.inventory ? <><MessageSquare />返回对话</> : <><Braces />提示词与工具</>}
+          </a>
+        </Button>
         <Button variant="ghost" size="sm" className="history-item" asChild><a href="/settings" target="_blank" rel="noopener"><Settings2 />助手工作范围</a></Button>
       </div>
     </div>
@@ -98,7 +113,7 @@ function RenderMessage({ message, chat }: { message: Message; chat: Chat }) {
 
 type Tool = { name: string; description: string; parameters: unknown };
 
-function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo }) {
+function Inspector({ chat, metrics, navigation }: { chat: Chat; metrics?: CompressionInfo; navigation: WorkspaceNavigation }) {
   const [open, setOpen] = useState(false);
   const [tools, setTools] = useState<Tool[]>();
   const [toolError, setToolError] = useState("");
@@ -166,7 +181,10 @@ function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo })
           </TabsContent>
         </Tabs>
         <Button asChild variant="outline" size="sm" className="justify-self-start">
-          <a href="/harness" target="_blank" rel="noopener">查看提示词与工具详情<ArrowUpRight /></a>
+          <a href={navigation.href} onClick={(event) => {
+            navigation.onLink(event);
+            if (event.defaultPrevented) setOpen(false);
+          }}>查看提示词与工具详情<Braces /></a>
         </Button>
       </DialogContent>
     </Dialog>
@@ -175,7 +193,12 @@ function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo })
 
 export function ChatPage({ profileEntry }: { profileEntry?: string }) {
   const chat = useChat(profileEntry);
+  const [inventory, setInventory] = useState(() => location.pathname === "/harness");
+  const [inventoryHref, setInventoryHref] = useState(() => inventory ? location.pathname + location.search : undefined);
+  const [chatHref, setChatHref] = useState(() => inventory ? "/" : location.pathname + location.search);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pageTitle = useRef<HTMLHeadingElement>(null);
+  const focusTitle = useRef(false);
   const viewport = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -188,21 +211,65 @@ export function ChatPage({ profileEntry }: { profileEntry?: string }) {
 
   useLayoutEffect(() => {
     const node = viewport.current;
-    if (!node) return;
+    if (!node || inventory) return;
     if (anchor.current) {
       node.scrollTop = anchor.current.top + node.scrollHeight - anchor.current.height;
       if (!chat.loadingTurns) anchor.current = null;
     } else if (follow.current) node.scrollTop = node.scrollHeight;
-  }, [chat.messages, chat.pending, chat.loadingTurns]);
+  }, [chat.messages, chat.pending, chat.loadingTurns, inventory]);
 
   useEffect(() => {
-    document.title = chat.session ? `${chat.session.title} · Harness` : "对话 · Harness";
-  }, [chat.session?.title]);
+    document.title = `${inventory ? "提示词与工具" : chat.session?.title ?? "对话"} · Harness`;
+  }, [inventory, chat.session?.title]);
+
+  useEffect(() => {
+    if (!focusTitle.current) return;
+    focusTitle.current = false;
+    pageTitle.current?.focus();
+  }, [inventory]);
+
+  function syncLocation() {
+    const href = location.pathname + location.search;
+    const nextInventory = location.pathname === "/harness";
+    if (nextInventory) {
+      setInventoryHref(href);
+    } else {
+      setChatHref(href);
+    }
+    setInventory(nextInventory);
+    setMobileOpen(false);
+  }
+
+  useEffect(() => {
+    window.addEventListener("popstate", syncLocation);
+    return () => window.removeEventListener("popstate", syncLocation);
+  }, []);
+
+  function navigate(href: string, replace = false) {
+    if (href === location.pathname + location.search) return;
+    focusTitle.current = inventory !== (new URL(href, location.origin).pathname === "/harness");
+    if (replace) history.replaceState(null, "", href);
+    else history.pushState(null, "", href);
+    syncLocation();
+  }
+
+  const navigation: WorkspaceNavigation = {
+    href: inventory ? chatHref : inventoryHref ?? "/harness",
+    inventory,
+    onLink(event) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate(event.currentTarget.pathname + event.currentTarget.search);
+    },
+  };
 
   function select(id?: string) {
-    follow.current = true;
-    anchor.current = null;
-    chat.select(id);
+    if (id !== chat.sessionId || id === undefined) {
+      follow.current = true;
+      anchor.current = null;
+      chat.select(id);
+    }
+    if (inventory) navigate(chatHref);
     setMobileOpen(false);
   }
 
@@ -213,7 +280,7 @@ export function ChatPage({ profileEntry }: { profileEntry?: string }) {
 
   return (
     <div className="workspace">
-      <aside className="sidebar-desktop"><SessionList chat={chat} onSelect={select} /></aside>
+      <aside className="sidebar-desktop"><SessionList chat={chat} onSelect={select} navigation={navigation} /></aside>
       <main className="chat-main">
         <header className="app-header">
           <div className="header-start">
@@ -222,19 +289,28 @@ export function ChatPage({ profileEntry }: { profileEntry?: string }) {
               <SheetContent side="left" className="mobile-drawer">
                 <SheetTitle className="sr-only">会话列表</SheetTitle>
                 <SheetDescription className="sr-only">切换会话或新建对话。</SheetDescription>
-                <SessionList chat={chat} onSelect={select} />
+                <SessionList chat={chat} onSelect={select} navigation={navigation} />
               </SheetContent>
             </Sheet>
-            <h1>{chat.session?.title ?? "新对话"}</h1>
+            <h1 ref={pageTitle} tabIndex={-1}>{inventory ? "提示词与工具" : chat.session?.title ?? "新对话"}</h1>
           </div>
           <div className="header-end">
-            <Badge variant="outline" className="connection"><span className={cn("connection-dot", chat.health)} />{healthText}</Badge>
-            <Inspector chat={chat} metrics={info} />
+            {inventory ? <Button asChild variant="outline" size="sm" className="shadow-none">
+              <a href={navigation.href} onClick={navigation.onLink}><ArrowLeft />返回对话</a>
+            </Button> : <>
+              <Badge variant="outline" className="connection"><span className={cn("connection-dot", chat.health)} />{healthText}</Badge>
+              <Inspector chat={chat} metrics={info} navigation={navigation} />
+              <Button asChild variant="outline" size="icon-sm" className="mobile-inventory-link shadow-none">
+                <a href={navigation.href} onClick={navigation.onLink} aria-label="打开提示词与工具"><BookOpen /></a>
+              </Button>
+            </>}
           </div>
         </header>
 
-        <div className={cn("chat-flow", empty && "chat-empty")}>
+        {inventoryHref && <HarnessPage href={inventoryHref} visible={inventory} onNavigate={(href) => navigate(href, true)} />}
+        <div hidden={inventory} className={cn("chat-flow", empty && "chat-empty")}>
           <div ref={viewport} className="conversation" aria-label="对话内容" onScroll={(event) => {
+            if (inventory) return;
             const node = event.currentTarget;
             follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
           }}>

@@ -1,5 +1,7 @@
 export { createChatHandler } from "./chat.ts";
 export { runLoop } from "./loop.ts";
+export { runTurn, type TurnOptions, type TurnPhase } from "./turn.ts";
+export type { Conversation, CompressionPolicy } from "./compression.ts";
 export { createHttpServer } from "./server.ts";
 export { TaskManager } from "./tasks/index.ts";
 export { Interactions } from "./interactions.ts";

@@ -19,3 +19,4 @@ examples/chatkit/
 # Private support resources and tool definitions
 /resource/tool/
 /resource/knowledge/
+/examples/chat-ui/dist/

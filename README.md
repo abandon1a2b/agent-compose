@@ -51,7 +51,7 @@ npm run dev
 
 Open **[http://127.0.0.1:4318](http://127.0.0.1:4318)**.
 
-`npm start` runs without file watching. Both commands start the reference chat page and the Harness API on the same port. Use only one at a time.
+`npm run dev` watches the server and React / shadcn/ui client, which can be refreshed after a rebuild. `npm start` builds the client once and starts the server. Both serve the chat page and the Harness API on the same port.
 
 For an **offline smoke check** without a model key:
 
@@ -157,6 +157,8 @@ export function serve(model: Model) {
 ```
 
 Importing `src/index.ts` does not start a server. Business operations implement [`TaskExecutor`](src/tasks/executor.ts), which returns a generic result with application-defined fields.
+
+For a single turn with caller-managed storage, import [`runTurn`](src/turn.ts). Pass the model, loaded conversation, new user message, and a phase containing the system prompt and tools. It returns the updated model context, the complete turn transcript, and the runtime result for the caller to save.
 
 ## Development
 

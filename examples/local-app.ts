@@ -38,6 +38,7 @@ const tasks = new TaskManager(
 );
 const tools: Tool[] = [];
 const interactions = new Interactions(config.runtime.interaction);
+const uiRoot = new URL("./chat-ui/dist/", import.meta.url);
 const server = createHttpServer(
   createChatHandler(
     model,
@@ -53,7 +54,7 @@ const server = createHttpServer(
   interactions,
   process.env.SERVE_DEMO_UI === "false"
     ? undefined
-    : new URL("./chat-ui/", import.meta.url),
+    : uiRoot,
   config.runtime,
   new Map([
     ["/suggestions.json", {
@@ -62,7 +63,7 @@ const server = createHttpServer(
     }],
     ["/settings", {
       contentType: "text/html; charset=utf-8",
-      read: () => readFileSync(new URL("./chat-ui/settings.html", import.meta.url), "utf8"),
+      read: () => readFileSync(new URL("index.html", uiRoot), "utf8"),
     }],
     ["/settings/scope.json", {
       contentType: "application/json; charset=utf-8",

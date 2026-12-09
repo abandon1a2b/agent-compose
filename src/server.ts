@@ -117,12 +117,7 @@ export function createHttpServer(
     const assets: Record<string, [string, string]> = {
       "/": ["index.html", "text/html; charset=utf-8"],
       "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-      "/interaction-ui.js": [
-        "interaction-ui.js",
-        "text/javascript; charset=utf-8",
-      ],
       "/app.css": ["app.css", "text/css; charset=utf-8"],
-      "/form-ui.js": ["form-ui.js", "text/javascript; charset=utf-8"],
     };
     const page = uiPages?.get(path);
     if (request.method === "GET" && uiRoot && (page || assets[path])) {

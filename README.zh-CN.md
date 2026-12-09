@@ -37,7 +37,7 @@ npm run dev
 
 打开 [http://127.0.0.1:4318/](http://127.0.0.1:4318/)。页面和 API 共用端口。
 
-`npm start` 为非监听模式，两者选一个启动。
+`npm run dev` 会监听服务代码和 React / shadcn/ui 前端，前端重建后刷新页面即可。`npm start` 构建前端后启动服务，两者选一个运行。
 
 不使用真实模型时可运行：
 
@@ -67,6 +67,8 @@ runtime:
 通用的任务、表单、确认和工具执行接口保留在 `src/`，供其他应用按需组合。
 应用可以通过 `loadToolsOnDemand: true` 让模型按需加载工具定义，也可以在创建 `Interactions` 时注册动态表单选项。
 [查看配置和接口协议](docs/protocol.md)。
+
+应用也可以直接调用 [runTurn](src/turn.ts)，传入模型、已加载的对话、当前用户消息、系统提示词和工具。它返回下一轮所需的上下文、本轮记录及运行结果，由调用方决定何时保存。`createChatHandler` 仍提供会话读取、请求幂等、任务组装和 SQLite 提交。
 
 ## 开发与测试
 

@@ -1,0 +1,313 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  ArrowUp, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
+  MessageSquare, PanelLeftOpen, Paperclip, Plus, Settings2, Square, X,
+} from "lucide-react";
+import type { CompressionInfo } from "../../../src/compression.ts";
+import { api, type Message } from "./api";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./components/ui/dialog";
+import { Input } from "./components/ui/input";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "./components/ui/sheet";
+import { Switch } from "./components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { Textarea } from "./components/ui/textarea";
+import { Interaction } from "./interaction";
+import { useChat } from "./use-chat";
+import { cn } from "./utils";
+
+type Chat = ReturnType<typeof useChat>;
+
+export function BrandMark({ className }: { className?: string }) {
+  return <span className={cn("brand-mark", className)} aria-hidden="true">
+    <span /><span /><span /><span />
+  </span>;
+}
+
+function SessionList({ chat, onSelect }: { chat: Chat; onSelect: (id?: string) => void }) {
+  return (
+    <div className="sidebar-body">
+      <a className="brand" href="/"><BrandMark /><span>Harness</span></a>
+      <Button className="new-session" variant="outline" disabled={!!chat.pending || chat.uploading} onClick={() => onSelect()}>
+        <Plus />新对话
+      </Button>
+      <div className="history-label"><History />会话历史</div>
+      <nav className="history-list" aria-label="会话历史">
+        {chat.sessions.map((item) => (
+          <Button key={item.sessionId} variant="ghost" size="sm" className={cn("history-item", item.sessionId === chat.sessionId && "history-active")}
+            disabled={!!chat.pending || chat.uploading} aria-current={item.sessionId === chat.sessionId ? "page" : undefined}
+            onClick={() => onSelect(item.sessionId)}>
+            <MessageSquare /><span>{item.title}</span>
+          </Button>
+        ))}
+        {chat.loadingSessions && <p className="history-status"><LoaderCircle className="animate-spin" />正在读取会话</p>}
+        {!chat.loadingSessions && !chat.sessions.length && !chat.sessionsFailed &&
+          <p className="history-status">还没有会话</p>}
+        {!chat.loadingSessions && (chat.sessionsBefore || chat.sessionsFailed) && <Button
+          variant="ghost" size="sm" className="history-item" disabled={!!chat.pending}
+          onClick={() => void chat.loadSessions(chat.sessionsBefore)}>
+          <ChevronDown />{chat.sessionsFailed ? "重新读取" : "更多会话"}
+        </Button>}
+      </nav>
+      <div className="sidebar-footer">
+        <Button variant="ghost" size="sm" className="history-item" asChild><a href="/settings" target="_blank" rel="noopener"><Settings2 />助手工作范围</a></Button>
+      </div>
+    </div>
+  );
+}
+
+function RenderMessage({ message, chat }: { message: Message; chat: Chat }) {
+  const assistant = message.role === "assistant";
+  const result = message.result;
+  return (
+    <article className={cn("message", assistant ? "assistant-message" : "user-message")}>
+      {assistant && <BrandMark className="message-mark" />}
+      <div className="message-body">
+        {assistant && <h2 className="message-author">Harness</h2>}
+        {message.text && <div className="message-copy">{message.text}</div>}
+        {!!message.images?.length && <div className="message-images">
+          {message.images.map((file) => <img key={file.id} loading="lazy" src={file.path} alt={file.name} />)}
+        </div>}
+        {result?.interactions?.map((card) => (
+          <Interaction key={card.id} card={card} sessionId={chat.sessionId} busy={!!chat.pending || chat.uploading || chat.loadingTurns}
+            initialValues={chat.formDraft(card.id)}
+            saveDraft={(values) => chat.saveFormDraft(card.id, values)}
+            send={(text) => void chat.send(text)}
+            submit={(values, id) => chat.submitForm(card, values, id)} update={chat.applyCard} />
+        ))}
+        {result && <Collapsible className="message-trace">
+          <CollapsibleTrigger asChild>
+            <Button size="xs" variant="ghost"><Braces />{result.modelCalls} 次模型调用 · {result.toolCalls.length} 次工具调用 <ChevronDown /></Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent><pre className="data-block">{JSON.stringify({ toolCalls: result.toolCalls, compression: result.compression }, null, 2)}</pre></CollapsibleContent>
+        </Collapsible>}
+      </div>
+    </article>
+  );
+}
+
+type Tool = { name: string; description: string; parameters: unknown };
+
+function Inspector({ chat, metrics }: { chat: Chat; metrics?: CompressionInfo }) {
+  const [open, setOpen] = useState(false);
+  const [tools, setTools] = useState<Tool[]>();
+  const [toolError, setToolError] = useState("");
+  const [title, setTitle] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setTools(undefined);
+    setToolError("");
+    const query = chat.sessionId ? "?sessionId=" + encodeURIComponent(chat.sessionId) : "";
+    void api<Tool[]>("/tools" + query).then(
+      (tools) => { if (current) setTools(tools); },
+      (error: Error) => { if (current) setToolError(error.message); },
+    );
+    return () => { current = false; };
+  }, [open, chat.sessionId]);
+
+  return (
+    <Dialog open={open} onOpenChange={(value) => {
+      setOpen(value);
+      if (value) { setTitle(chat.session?.title ?? ""); setFeedback(""); }
+    }}>
+      <DialogTrigger asChild><Button variant="outline" size="sm" className="inspector-trigger" aria-label="工具与上下文"><Braces /><span>工具与上下文</span></Button></DialogTrigger>
+      <DialogContent className="max-h-[min(85dvh,640px)] overflow-auto rounded-2xl sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>工具与上下文</DialogTitle>
+          <DialogDescription>查看当前会话的运行信息。</DialogDescription>
+        </DialogHeader>
+        <Tabs defaultValue="session" className="gap-4">
+          <TabsList><TabsTrigger value="session">会话</TabsTrigger><TabsTrigger value="tools">已注册工具</TabsTrigger></TabsList>
+          <TabsContent value="session" className="space-y-4">
+            <p className="break-all text-xs text-muted-foreground">{chat.sessionId ?? "发送消息后创建会话。"}</p>
+            {chat.sessionId && <form className="space-y-2" onSubmit={async (event) => {
+              event.preventDefault();
+              setSaving(true);
+              try { await chat.rename(title.trim()); setFeedback("标题已保存"); }
+              catch (error) { setFeedback((error as Error).message); }
+              finally { setSaving(false); }
+            }}>
+              <label htmlFor="session-title" className="text-sm font-medium">会话标题</label>
+              <div className="flex items-center gap-2">
+                <Input id="session-title" value={title} required maxLength={100} onChange={(event) => setTitle(event.target.value)} />
+                <Button type="submit" disabled={saving || !title.trim()}>保存</Button>
+              </div>
+              {feedback && <p role="status" className="text-sm">{feedback}</p>}
+            </form>}
+            {metrics && <div className="space-y-2 rounded-lg border p-3">
+              <div className="flex justify-between text-sm"><strong>上下文使用量</strong><span>{(metrics.afterRatio * 100).toFixed(2)}%</span></div>
+              <progress className="context-meter" value={Math.min(1, metrics.afterRatio)} max={1} aria-label="上下文使用量" />
+              <p className="text-xs text-muted-foreground">{metrics.afterInputTokens.toLocaleString()} / {metrics.inputBudgetTokens.toLocaleString()} tokens（估算）</p>
+              <p className="text-xs text-muted-foreground">触发阈值 {Math.round(metrics.triggerTokens / metrics.inputBudgetTokens * 100)}% · 压缩目标 {Math.round(metrics.targetTokens / metrics.inputBudgetTokens * 100)}%</p>
+            </div>}
+          </TabsContent>
+          <TabsContent value="tools" className="space-y-2">
+            {toolError ? <p role="alert" className="text-destructive">{toolError}</p> :
+              !tools ? <p role="status">正在读取工具…</p> :
+              !tools.length ? <p className="text-sm text-muted-foreground">当前会话没有注册工具。</p> :
+              tools.map((tool) => <Collapsible key={tool.name} className="rounded-lg border p-3">
+                <CollapsibleTrigger asChild><Button variant="ghost" size="sm" className="w-full justify-between"><code>{tool.name}</code><ChevronDown /></Button></CollapsibleTrigger>
+                <CollapsibleContent><p className="my-2 text-sm text-muted-foreground">{tool.description}</p><pre className="data-block">{JSON.stringify(tool.parameters, null, 2)}</pre></CollapsibleContent>
+              </Collapsible>)}
+          </TabsContent>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ChatPage() {
+  const chat = useChat();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const follow = useRef(true);
+  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const busy = !!chat.pending || chat.uploading || chat.loadingTurns;
+  const empty = !chat.sessionId && !chat.messages.length && !chat.pending && !chat.loadingTurns;
+  const info = chat.messages.findLast((message) => message.result)?.result?.compression;
+  const healthText = { loading: "正在连接", offline: "连接失败", deepseek: "DeepSeek", mock: "Mock 模式" }[chat.health];
+
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    if (anchor.current) {
+      node.scrollTop = anchor.current.top + node.scrollHeight - anchor.current.height;
+      if (!chat.loadingTurns) anchor.current = null;
+    } else if (follow.current) node.scrollTop = node.scrollHeight;
+  }, [chat.messages, chat.pending, chat.loadingTurns]);
+
+  useEffect(() => {
+    document.title = chat.session ? `${chat.session.title} · Harness` : "对话 · Harness";
+  }, [chat.session?.title]);
+
+  function select(id?: string) {
+    follow.current = true;
+    anchor.current = null;
+    chat.select(id);
+    setMobileOpen(false);
+  }
+
+  function send(text?: string, retrying?: Chat["retry"]) {
+    follow.current = true;
+    void chat.send(text, retrying).finally(() => composerInput.current?.focus());
+  }
+
+  return (
+    <div className="workspace">
+      <aside className="sidebar-desktop"><SessionList chat={chat} onSelect={select} /></aside>
+      <main className="chat-main">
+        <header className="app-header">
+          <div className="header-start">
+            <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+              <SheetTrigger asChild><Button variant="ghost" size="icon-sm" className="mobile-menu" aria-label="打开会话列表"><PanelLeftOpen /></Button></SheetTrigger>
+              <SheetContent side="left" className="mobile-drawer">
+                <SheetTitle className="sr-only">会话列表</SheetTitle>
+                <SheetDescription className="sr-only">切换会话或新建对话。</SheetDescription>
+                <SessionList chat={chat} onSelect={select} />
+              </SheetContent>
+            </Sheet>
+            <h1>{chat.session?.title ?? "新对话"}</h1>
+          </div>
+          <div className="header-end">
+            <Badge variant="outline" className="connection"><span className={cn("connection-dot", chat.health)} />{healthText}</Badge>
+            <Inspector chat={chat} metrics={info} />
+          </div>
+        </header>
+
+        <div className={cn("chat-flow", empty && "chat-empty")}>
+          <div ref={viewport} className="conversation" aria-label="对话内容" onScroll={(event) => {
+            const node = event.currentTarget;
+            follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
+          }}>
+            {empty ? (
+              <div className="welcome">
+                <BrandMark className="welcome-mark" />
+                <h2>有什么可以帮你？</h2>
+                <p>发送消息或添加图片，开始一段对话。</p>
+                {!!chat.suggestions.length && <div className="suggestions">
+                  {chat.suggestions.map(({ label, prompt }, index) => <Button key={index} variant="outline" size="sm" onClick={() => send(prompt)}><FileText />{label}</Button>)}
+                </div>}
+              </div>
+            ) : <div className="conversation-inner" aria-live="polite">
+              {chat.turnsBefore && <Button variant="outline" size="sm" className="mx-auto flex" disabled={busy} onClick={() => {
+                const node = viewport.current;
+                if (node) anchor.current = { height: node.scrollHeight, top: node.scrollTop };
+                void chat.loadTurns(chat.sessionId!, chat.turnsBefore);
+              }}><History />更早的消息</Button>}
+              {chat.loadingTurns && <p role="status" className="history-status justify-center"><LoaderCircle className="animate-spin" />正在读取消息…</p>}
+              {chat.historyFailed && !chat.loadingTurns && chat.sessionId && <Button
+                variant="outline" size="sm" className="mx-auto flex" onClick={() => void chat.loadTurns(chat.sessionId!)}>
+                <History />重新读取消息
+              </Button>}
+              {chat.messages.map((message) => <RenderMessage key={message.id} message={message} chat={chat} />)}
+              {chat.pending && <>
+                {!chat.messages.some((message) => message.id === chat.pending!.user.id) &&
+                  <RenderMessage message={chat.pending.user} chat={chat} />}
+                <article className="message assistant-message">
+                  <BrandMark className="message-mark" />
+                  <div className="message-body">
+                    <div className="pending-label" role="status"><LoaderCircle className="animate-spin" />{chat.pending.label}</div>
+                    {chat.pending.text && <div className="message-copy">{chat.pending.text}</div>}
+                  </div>
+                </article>
+              </>}
+            </div>}
+          </div>
+
+          <section className="composer-area" aria-label="发送消息">
+            <div className="composer-inner">
+              {(chat.error || chat.retry && !chat.pending) && <div className="error-bar">
+                {chat.error && <p role="alert"><CircleAlert />{chat.error}</p>}
+                {chat.retry && !chat.pending && <Button size="sm" variant="outline" disabled={busy} onClick={() => send(undefined, chat.retry)}>重试发送</Button>}
+              </div>}
+              <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
+                {!!chat.images.length && <div className="attachments">
+                  {chat.images.map((image) => <div className="attachment" key={image.id}>
+                    <img src={image.path} alt={image.name} />
+                    <Button type="button" size="icon-xs" variant="secondary" aria-label={`移除 ${image.name}`} onClick={() => chat.removeImage(image.id)}><X /></Button>
+                  </div>)}
+                </div>}
+                <Textarea ref={composerInput} aria-label="输入消息" placeholder="发送消息…" value={chat.draft} rows={2} maxLength={8000}
+                  onChange={(event) => chat.setDraft(event.target.value)}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData.files);
+                    if (files.length) { event.preventDefault(); void chat.upload(files); }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      send();
+                    }
+                  }} />
+                <div className="composer-toolbar">
+                  <input ref={filePicker} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden multiple onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    void chat.upload(files);
+                  }} />
+                  <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label="添加图片" onClick={() => filePicker.current?.click()}>
+                    {chat.uploading ? <LoaderCircle className="animate-spin" /> : <Paperclip />}<span>图片</span>
+                  </Button>
+                  <label className="compress-label">
+                    <Switch checked={chat.compress} onCheckedChange={chat.setCompress} disabled={busy} size="sm" />压缩上下文
+                  </label>
+                  {chat.pending ? <Button type="button" aria-label="停止生成" size="icon-sm" onClick={chat.abort}><Square className="size-3 fill-current" /></Button> :
+                    <Button type="submit" aria-label="发送消息" size="icon-sm" disabled={busy || (!chat.draft.trim() && !chat.images.length)}><ArrowUp /></Button>}
+                </div>
+              </form>
+              <p className="composer-hint">Enter 发送<span>·</span>Shift + Enter 换行</p>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+}

@@ -2,13 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createChatHandler } from "../src/chat.ts";
 import { createDeepSeekModel, loadModel } from "../src/model.ts";
 import { mockModel } from "../src/mock-model.ts";
 import { createHttpServer } from "../src/server.ts";
 import { runLoop } from "../src/loop.ts";
+import { runTurn } from "../src/turn.ts";
 import { tools } from "../src/tools/index.ts";
-import type { Model } from "../src/types.ts";
+import type { Model, Tool } from "../src/types.ts";
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -26,14 +31,58 @@ async function close(server: Server) {
 }
 const signal = () => AbortSignal.timeout(5000);
 
-test("HTTP health, conversation continuation, isolated histories and input validation", async () => {
+test("a prepared turn continues successive handoffs within one model budget", async () => {
+  const handoff: Tool = {
+    name: "next_phase",
+    description: "Switch phase",
+    control: "handoff",
+    parameters: {},
+    execute: () => true,
+  };
+  const input = { role: "user", content: "continue" } as const;
+  const model: Model = {
+    async complete(messages) {
+      const phase = messages[0].content;
+      if (phase === "final") return { role: "assistant", content: "done" };
+      return {
+        role: "assistant", content: "", toolCalls: [
+          { id: phase, name: handoff.name, arguments: "{}" },
+        ],
+      };
+    },
+  };
+  let handoffs = 0;
+  const result = await runTurn({
+    model,
+    input,
+    conversation: { messages: [] },
+    phase: { systemPrompt: "first", tools: [handoff] },
+    onHandoff: () => ++handoffs === 1
+      ? { systemPrompt: "second", tools: [handoff] }
+      : { systemPrompt: "final", tools: [] },
+    maxSteps: 3,
+    signal: signal(),
+  });
+  assert.equal(handoffs, 2);
+  assert.equal(result.output.modelCalls, 3);
+  assert.equal(result.output.reply, "done");
+  assert.equal(result.messages.filter((message) => message.role === "user").length, 1);
+  assert.deepEqual(result.output.toolCalls.map(({ name }) => name), [handoff.name, handoff.name]);
+  assert.deepEqual(result.conversation.messages, [input, { role: "assistant", content: "done" }]);
+});
+
+test("HTTP health, conversation continuation, isolated histories and input validation", async (t) => {
+  const ui = mkdtempSync(join(tmpdir(), "harness-ui-"));
+  t.after(() => rmSync(ui, { recursive: true, force: true }));
+  writeFileSync(join(ui, "index.html"), "<title>Harness</title>");
+  writeFileSync(join(ui, "app.js"), "export {};");
   const server = createHttpServer(
     createChatHandler(mockModel, tools),
     "mock",
     [],
     undefined,
     undefined,
-    new URL("../examples/chat-ui/", import.meta.url),
+    pathToFileURL(ui + sep),
   );
   const base = await listen(server);
   const post = (body: unknown) =>

@@ -19,6 +19,7 @@ import {
   type Draft,
 } from "./presets.ts";
 import { snapshotTasks, type TaskState } from "./state.ts";
+import { getTaskDefinition, resumeTaskDefinition, startTaskDefinition, updateDraftDefinition } from "./tool-definitions.ts";
 export type { Preset, Draft } from "./presets.ts";
 export type Task = {
   id: string;
@@ -213,18 +214,7 @@ export class TaskManager {
     if (!this.policy.switching || !this.definitions.length) return [];
     return [
       {
-        name: "start_task",
-        control: "handoff",
-        description:
-          "用户明确要求换任务或新发一份时创建新任务，原草稿保留但旧交互失效；不复制原草稿。",
-        parameters: {
-          type: "object",
-          properties: {
-            preset: { type: "string", enum: this.definitions.map((d) => d.id) },
-          },
-          required: ["preset"],
-          additionalProperties: false,
-        },
+        ...startTaskDefinition(this.definitions.map(({ id }) => id)),
         execute: (v) => {
           const i = v as { preset: string };
           if (!i || typeof i.preset !== "string") throw new Error("缺少预设");
@@ -232,15 +222,7 @@ export class TaskManager {
         },
       },
       {
-        name: "resume_task",
-        control: "handoff",
-        description: "用户明确要求回到以前任务时恢复已暂停任务；仍需重新确认。",
-        parameters: {
-          type: "object",
-          properties: { taskId: { type: "string" } },
-          required: ["taskId"],
-          additionalProperties: false,
-        },
+        ...resumeTaskDefinition(),
         execute: (v) =>
           this.resume(sessionId, (v as { taskId: string }).taskId),
       },
@@ -412,28 +394,11 @@ export class TaskManager {
     const properties = this.registry.fieldSchemas(t.preset);
     return [
       {
-        name: "get_task",
-        description: "读取本会话任务、草稿、版本、缺失字段及状态。",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        },
+        ...getTaskDefinition(),
         execute: () => this.get(t.id, sessionId),
       },
       {
-        name: "update_draft",
-        description:
-          "仅将用户已提供的事实和整理后的内容写入草稿；禁止编造事实或工具参数。修改后必须重新预览确认。",
-        parameters: {
-          type: "object",
-          properties: {
-            version: { type: "integer" },
-            patch: { type: "object", properties, additionalProperties: false },
-          },
-          required: ["version", "patch"],
-          additionalProperties: false,
-        },
+        ...updateDraftDefinition(properties),
         execute: (input) => {
           const i = input as { version: number; patch: unknown };
           if (!i || !Number.isSafeInteger(i.version))

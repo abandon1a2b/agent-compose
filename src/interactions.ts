@@ -33,7 +33,9 @@ type InteractionPolicy = {
   maxFormFields: number;
   formsRequireTask?: boolean;
 };
-function interactionRules(policy: InteractionPolicy) {
+export const INTERACTION_KINDS = ["question", "form", "confirmation"] as const;
+
+export function interactionRules(policy: InteractionPolicy) {
   const rules = [
     "交互由模型调用render_interaction生成。不得生成HTML、脚本、URL动作或假按钮，不编造事实默认值；用户提交信息不是执行授权。",
   ];
@@ -56,15 +58,44 @@ function interactionRules(policy: InteractionPolicy) {
   return rules.join("");
 }
 export const INTERACTION_RULES = interactionRules({
-  allowedKinds: ["question", "form", "confirmation"],
+  allowedKinds: [...INTERACTION_KINDS],
   maxFormFields: 6,
 });
+
+export function interactionToolDefinition(policy: InteractionPolicy, fields: Record<string, unknown> = formFieldSchema) {
+  return {
+    name: "render_interaction",
+    control: "await_user" as const,
+    description: "按交互协议生成补问、表单或确认卡片。任务表单和确认卡片绑定最新草稿。",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: policy.allowedKinds },
+        title: { type: "string" },
+        ...(policy.formsRequireTask ? {} : {
+          fields: { type: "array", items: fields, description: "通用表单的字段定义。" },
+        }),
+        ...(policy.allowedKinds.includes("form") ? {
+          fieldIds: {
+            type: "array", items: { type: "string" }, minItems: 1, maxItems: policy.maxFormFields,
+            uniqueItems: true, description: "任务表单的待补字段 ID，省略则使用所有可填写的待补必填项。",
+          },
+        } : {}),
+        submitLabel: { type: "string" },
+        options: { type: "array", items: { type: "string" } },
+      },
+      required: ["kind", "title"],
+      additionalProperties: false,
+    },
+  };
+}
+
 export class Interactions {
   private policy: InteractionPolicy;
   private providers: Map<string, FormOptionProvider>;
   constructor(
     policy: InteractionPolicy = {
-      allowedKinds: ["question", "form", "confirmation"],
+      allowedKinds: [...INTERACTION_KINDS],
       maxFormFields: 6,
     },
     providers: Readonly<Record<string, FormOptionProvider>> = {},
@@ -141,31 +172,7 @@ export class Interactions {
     };
     return [
       {
-        name: "render_interaction",
-        control: "await_user",
-        description:
-          "按交互协议生成补问、表单或确认卡片。任务表单和确认卡片绑定最新草稿。",
-        parameters: {
-          type: "object",
-          properties: {
-            kind: {
-              type: "string",
-              enum: allowedKinds,
-            },
-            title: { type: "string" },
-            ...(this.policy.formsRequireTask ? {} : { fields: { type: "array", items: fieldSchema } }),
-            ...(allowedKinds.includes("form") ? {
-              fieldIds: {
-                type: "array", items: { type: "string" }, minItems: 1, maxItems: this.policy.maxFormFields,
-                uniqueItems: true, description: "任务表单的待补字段 ID，省略则使用所有可填写的待补必填项。",
-              },
-            } : {}),
-            submitLabel: { type: "string" },
-            options: { type: "array", items: { type: "string" } },
-          },
-          required: ["kind", "title"],
-          additionalProperties: false,
-        },
+        ...interactionToolDefinition({ ...this.policy, allowedKinds }, fieldSchema),
         execute: (input) => {
           const i = input as any;
           if (

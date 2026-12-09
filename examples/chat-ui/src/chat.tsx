@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowLeft, ArrowUp, ArrowUpRight, BookOpen, Braces, ChevronDown, CircleAlert, FileText, History, LoaderCircle,
-  MessageSquare, PanelLeftOpen, Paperclip, Plus, Settings2, Square, X,
+  MessageCircle, PanelLeftOpen, Paperclip, Plus, Settings2, Square, X,
 } from "lucide-react";
 import type { CompressionInfo } from "../../../src/compression.ts";
 import { api, type Message } from "./api";
@@ -50,7 +50,7 @@ function SessionList({ chat, onSelect, navigation }: {
             disabled={(!!chat.pending || chat.uploading) && (!navigation.inventory || item.sessionId !== chat.sessionId)}
             aria-current={!navigation.inventory && item.sessionId === chat.sessionId ? "page" : undefined}
             onClick={() => onSelect(item.sessionId)}>
-            <MessageSquare /><span>{item.title}</span>
+            <MessageCircle strokeWidth={1.8} /><span>{item.title}</span>
           </Button>
         ))}
         {chat.loadingSessions && <p className="history-status"><LoaderCircle className="animate-spin" />正在读取会话</p>}
@@ -66,7 +66,7 @@ function SessionList({ chat, onSelect, navigation }: {
         <Button variant="ghost" size="sm" className="history-item" asChild><a href="/profiles" target="_blank" rel="noopener"><FileText />个人展示页</a></Button>
         <Button variant="ghost" size="sm" className={cn("history-item", navigation.inventory && "history-active")} asChild>
           <a href={navigation.href} onClick={navigation.onLink}>
-            {navigation.inventory ? <><MessageSquare />返回对话</> : <><Braces />提示词与工具</>}
+            {navigation.inventory ? <><ArrowLeft />返回对话</> : <><Braces />提示词与工具</>}
           </a>
         </Button>
         <Button variant="ghost" size="sm" className="history-item" asChild><a href="/settings" target="_blank" rel="noopener"><Settings2 />助手工作范围</a></Button>
@@ -398,7 +398,8 @@ export function ChatPage({ profileEntry }: { profileEntry?: string }) {
                     <Button type="button" size="icon-xs" variant="secondary" aria-label={`移除 ${image.name}`} onClick={() => chat.removeImage(image.id)}><X /></Button>
                   </div>)}
                 </div>}
-                <Textarea ref={composerInput} aria-label="输入消息" placeholder="发送消息…" value={chat.draft} rows={2} maxLength={8000}
+                <Textarea ref={composerInput} aria-label="输入消息" aria-describedby="composer-hint"
+                  placeholder="发送消息…" value={chat.draft} rows={2} maxLength={8000}
                   onChange={(event) => chat.setDraft(event.target.value)}
                   onPaste={(event) => {
                     const files = Array.from(event.clipboardData.files);
@@ -422,11 +423,12 @@ export function ChatPage({ profileEntry }: { profileEntry?: string }) {
                   <label className="compress-label">
                     <Switch checked={chat.compress} onCheckedChange={chat.setCompress} disabled={busy} size="sm" />压缩上下文
                   </label>
-                  {chat.pending ? <Button type="button" aria-label="停止生成" size="icon-sm" onClick={chat.abort}><Square className="size-3 fill-current" /></Button> :
-                    <Button type="submit" aria-label="发送消息" size="icon-sm" disabled={busy || (!chat.draft.trim() && !chat.images.length)}><ArrowUp /></Button>}
+                  <p id="composer-hint" className="composer-hint">Enter 发送<span>·</span>Shift + Enter 换行</p>
+                  {chat.pending ? <Button type="button" aria-label="停止生成" size="icon-sm" className="rounded-full" onClick={chat.abort}><Square className="size-3 fill-current" /></Button> :
+                    <Button type="submit" aria-label="发送消息" size="icon-sm" className="rounded-full"
+                      disabled={busy || (!chat.draft.trim() && !chat.images.length)}><ArrowUp /></Button>}
                 </div>
               </form>
-              <p className="composer-hint">Enter 发送<span>·</span>Shift + Enter 换行</p>
             </div>
           </section>
         </div>

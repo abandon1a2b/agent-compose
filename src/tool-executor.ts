@@ -44,16 +44,8 @@ export function createToolExecutor(tools: Tool[]) {
 
 const selectorName = "select_tools";
 
-/** A tool selection lives for one pass through the model loop. */
-export function createToolSet(tools: Tool[], onDemand = false) {
-  if (!onDemand || !tools.length) {
-    const execute = createToolExecutor(tools);
-    return { step: () => ({ tools, execute }) };
-  }
-
-  const names = new Set(tools.map(({ name }) => name));
-  const selected = new Set<string>();
-  const selector: Tool = {
+export function toolSelectorDefinition(tools: Pick<Tool, "name" | "description">[]) {
+  return {
     name: selectorName,
     description:
       "选择处理当前请求所需的工具。选中后在下一模型步骤获得参数定义。" +
@@ -65,12 +57,29 @@ export function createToolSet(tools: Tool[], onDemand = false) {
           type: "array",
           minItems: 1,
           uniqueItems: true,
-          items: { type: "string", enum: [...names] },
+          items: {
+            type: "string",
+            ...(tools.length ? { enum: [...new Set(tools.map(({ name }) => name))] } : {}),
+          },
         },
       },
       required: ["tools"],
       additionalProperties: false,
     },
+  };
+}
+
+/** A tool selection lives for one pass through the model loop. */
+export function createToolSet(tools: Tool[], onDemand = false) {
+  if (!onDemand || !tools.length) {
+    const execute = createToolExecutor(tools);
+    return { step: () => ({ tools, execute }) };
+  }
+
+  const names = new Set(tools.map(({ name }) => name));
+  const selected = new Set<string>();
+  const selector: Tool = {
+    ...toolSelectorDefinition(tools),
     execute(input) {
       if (!input || typeof input !== "object" || Object.keys(input).length !== 1)
         throw new Error("请提供需要加载的工具名称列表");

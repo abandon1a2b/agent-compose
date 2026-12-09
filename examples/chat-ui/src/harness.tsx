@@ -43,6 +43,7 @@ function PromptDetail({ prompt }: { prompt: Prompt }) {
     <div className="inventory-detail-heading">
       <h2>{prompt.title}</h2>
       <code>{prompt.id}</code>
+      {prompt.enabled === false && <span className="inventory-state">未启用</span>}
     </div>
     <CodeBlock value={prompt.text} label={`提示词原文 · ${prompt.role}`} />
     <Metadata rows={[
@@ -84,22 +85,24 @@ function Parameters({ schema }: { schema: Record<string, unknown> }) {
 
 function ToolDetail({ tool, stopOnAwaitingUser }: { tool: Tool; stopOnAwaitingUser: boolean }) {
   const [index, setIndex] = useState(0);
-  const { definition, control, loading, scenes } = tool.variants[index];
+  const { definition, control, loading, scenes, enablement } = tool.variants[index];
+  const enabled = tool.variants.some((variant) => variant.loading !== "reference");
   const behavior = control === "handoff" ? "切换任务并重建上下文"
     : control === "await_user" && stopOnAwaitingUser ? "等待用户操作" : "继续当前回合";
   return <article>
     <div className="inventory-detail-heading">
       <h2 className="inventory-tool-name">{tool.id}</h2>
       <span>{tool.group}</span>
+      {loading === "reference" && <span className="inventory-state">{enabled ? "完整定义" : "未启用"}</span>}
     </div>
     <p className="inventory-description">{definition.description}</p>
     {tool.variants.length > 1 && <label className="inventory-variant">
       <span>场景版本</span>
       <select value={index} onChange={(event) => setIndex(Number(event.target.value))}>
-        {tool.variants.map((variant, i) => <option value={i} key={i}>{variant.scenes[0]}</option>)}
+        {tool.variants.map((variant, i) => <option value={i} key={i}>{variant.scenes[0] ?? "完整定义"}</option>)}
       </select>
     </label>}
-    <Metadata rows={[
+    <Metadata rows={loading === "reference" && enablement ? [["启用条件", enablement]] : [
       ["适用场景", scenes.join("、")],
       ["开放方式", loading === "initial" ? "场景首个模型步骤即可调用" : "经 select_tools 选中后开放"],
       ["执行成功后", behavior],
@@ -200,6 +203,8 @@ export function HarnessPage({ href, visible, onNavigate }: {
                   <span>
                     {"title" in entry ? <><strong>{entry.title}</strong><code>{entry.id}</code></> : <code>{entry.id}</code>}
                   </span>
+                  {("title" in entry ? entry.enabled === false : entry.variants.every((variant) => variant.loading === "reference"))
+                    && <span className="inventory-state inventory-directory-state">未启用</span>}
                   <ChevronRight aria-hidden="true" />
                 </button>)}
               </section>;

@@ -35,7 +35,7 @@ export const formFieldSchema = {
     max: { type: "number" },
     maxLength: { type: "integer" },
     options: { type: "array", items: { type: "string" } },
-    optionsKey: { type: "string" },
+    optionsKey: { type: "string", description: "已注册的动态选项提供器，用于单选或多选，并替代静态 options。" },
   },
   required: ["id", "type", "label"],
   additionalProperties: false,
